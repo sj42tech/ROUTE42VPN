@@ -74,10 +74,17 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          signer="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -1)"
+          signer="$ANDROID_HOME/build-tools/34.0.0/apksigner"
           apk=app/build/outputs/apk/release/app-release.apk
-          cert="$("$signer" verify --print-certs "$apk" | awk -F': ' '/certificate SHA-256 digest:/ {print $2}')"
-          test "$cert" = "abef2eff8c89f637ba4896de37e581bcca6ac389eecb153f4768304e010790fe"
+          test -x "$signer" || { echo "::error::Android Build Tools 34.0.0 missing"; exit 1; }
+          test -s "$apk" || { echo "::error::Signed APK missing"; exit 1; }
+          report="$("$signer" verify --print-certs "$apk")" || { echo "::error::APK verification failed"; exit 1; }
+          cert="$(awk '/^Signer #[0-9]+ certificate SHA-256 digest:/ {print tolower($NF)}' <<< "$report")"
+          [[ "$cert" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::Expected exactly one APK signer"; exit 1; }
+          if [[ "$cert" != "abef2eff8c89f637ba4896de37e581bcca6ac389eecb153f4768304e010790fe" ]]; then
+            echo "::error::APK signer does not match the installed release"
+            exit 1
+          fi
           sha256sum "$apk"
 
       - name: Prepare release artifact
