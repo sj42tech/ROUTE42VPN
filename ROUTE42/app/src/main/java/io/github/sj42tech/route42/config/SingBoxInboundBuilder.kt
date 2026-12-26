@@ -3,12 +3,17 @@ package io.github.sj42tech.route42.config
 import io.github.sj42tech.route42.model.ConnectionProfile
 import io.github.sj42tech.route42.model.AppRoutingMode
 import io.github.sj42tech.route42.model.RoutingProfile
+import io.github.sj42tech.route42.model.TunStack
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
-internal fun buildInbounds(profile: ConnectionProfile, routingProfile: RoutingProfile): JsonArray = buildJsonArray {
+internal fun buildInbounds(
+    profile: ConnectionProfile,
+    routingProfile: RoutingProfile,
+    stack: TunStack,
+): JsonArray = buildJsonArray {
     add(
         buildJsonObject {
             put("type", "tun")
@@ -21,7 +26,7 @@ internal fun buildInbounds(profile: ConnectionProfile, routingProfile: RoutingPr
             if (routingProfile.appRoutingMode == AppRoutingMode.ONLY_SELECTED_APPS) {
                 put("include_package", jsonArrayOf(*routingProfile.selectedAppPackages.toTypedArray()))
             }
-            put("stack", "system")
+            put("stack", stack.configValue)
         },
     )
     add(

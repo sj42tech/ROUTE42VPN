@@ -4,6 +4,7 @@ import io.github.sj42tech.route42.model.ConnectionProfile
 import io.github.sj42tech.route42.model.ConnectionProfileWithRouting
 import io.github.sj42tech.route42.model.AppRoutingMode
 import io.github.sj42tech.route42.model.RoutingProfile
+import io.github.sj42tech.route42.model.TunStack
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -21,17 +22,21 @@ object SingBoxConfigGenerator {
         prettyPrintIndent = "  "
     }
 
-    fun generate(profile: ConnectionProfileWithRouting): String =
-        generate(profile.profile, profile.routingProfile)
+    fun generate(profile: ConnectionProfileWithRouting, stack: TunStack = TunStack.GVISOR): String =
+        generate(profile.profile, profile.routingProfile, stack)
 
-    fun generate(profile: ConnectionProfile, routingProfile: RoutingProfile): String {
+    fun generate(
+        profile: ConnectionProfile,
+        routingProfile: RoutingProfile,
+        stack: TunStack = TunStack.GVISOR,
+    ): String {
         validateAppRouting(routingProfile)
         val config = buildJsonObject {
             put("log", buildJsonObject {
                 put("level", "info")
             })
             put("dns", buildDnsConfig(profile, routingProfile))
-            put("inbounds", buildInbounds(profile, routingProfile))
+            put("inbounds", buildInbounds(profile, routingProfile, stack))
             put("outbounds", buildOutbounds(profile))
             put("route", buildRouteConfig(profile, routingProfile))
         }

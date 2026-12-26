@@ -16,6 +16,20 @@ import org.junit.Test
 
 class SingBoxConfigGeneratorTest {
     @Test
+    fun `defaults to gvisor and only changes the stack for system override`() {
+        val profile = TestFixtures.sampleResolvedProfile(
+            preset = RoutingPreset.RU_LOCAL_V1,
+            appRoutingMode = AppRoutingMode.ONLY_SELECTED_APPS,
+            selectedAppPackages = List(27) { "example.app$it" },
+        )
+        val config = SingBoxConfigGenerator.generate(profile)
+        assertEquals("gvisor", tunInbound(profile)["stack"]?.jsonPrimitive?.content)
+        assertTrue(config.contains("\"auto_detect_interface\": true"))
+        assertEquals(config.replace("\"gvisor\"", "\"system\""), SingBoxConfigGenerator.generate(profile, TunStack.SYSTEM))
+        assertEquals(27, tunInbound(profile).getValue("include_package").jsonArray.size)
+    }
+
+    @Test
     fun `includes reality fields and imported route rules`() {
         val profile = TestFixtures.sampleResolvedProfile()
 

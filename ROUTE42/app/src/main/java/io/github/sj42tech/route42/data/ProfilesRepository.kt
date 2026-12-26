@@ -14,6 +14,7 @@ import io.github.sj42tech.route42.model.RoutingProfile
 import io.github.sj42tech.route42.model.RoutingPreset
 import io.github.sj42tech.route42.model.RoutingRule
 import io.github.sj42tech.route42.model.ThemeMode
+import io.github.sj42tech.route42.model.TunStack
 import io.github.sj42tech.route42.model.defaultProfileName
 import io.github.sj42tech.route42.model.defaultDnsMode
 import io.github.sj42tech.route42.model.duplicate
@@ -165,6 +166,10 @@ class ProfilesRepository(private val context: Context) {
             val remaining = migratedSnapshot.routingProfiles.filterNot { it.id == routingProfile.id }
             migratedSnapshot.copy(routingProfiles = remaining + routingProfile)
         }
+    }
+
+    suspend fun setTunStack(stack: TunStack) {
+        context.profilesDataStore.updateData { it.copy(tunStack = stack) }
     }
 
     suspend fun setThemeMode(themeMode: ThemeMode) {

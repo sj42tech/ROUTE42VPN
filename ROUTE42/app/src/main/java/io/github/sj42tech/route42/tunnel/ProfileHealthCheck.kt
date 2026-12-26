@@ -24,6 +24,8 @@ enum class TunnelExitStatus {
 
 data class ProfileHealthCheck(
     val running: Boolean = false,
+    val tunTcp: TunTcpStatus = TunTcpStatus.NOT_CHECKED,
+    val checkId: Long? = null,
     val grade: ProfileHealthGrade? = null,
     val summary: String? = null,
     val checkedAtEpochMillis: Long? = null,
@@ -78,9 +80,11 @@ internal object ProfileHealthCheckRunner {
         }
 
         val endpoint = profile.profile.endpoint
-        val tcpProbe = socketProbe(host = endpoint.server, port = endpoint.serverPort)
+        val network = TunnelRuntime.underlyingNetwork
+        val tcpProbe = socketProbe(network, host = endpoint.server, port = endpoint.serverPort)
         val tlsProbe = if (endpoint.security.equals("reality", ignoreCase = true) && !endpoint.serverName.isNullOrBlank()) {
             tlsProbe(
+                network = network,
                 host = endpoint.server,
                 port = endpoint.serverPort,
                 serverName = endpoint.serverName,
@@ -91,6 +95,7 @@ internal object ProfileHealthCheckRunner {
         val activeSiteProbes = activeTunnelSiteProbes(tunnelState, profile.profile.id)
 
         val result = ProfileHealthCheck(
+            tunTcp = if (tunnelState.profileId == profile.profile.id) tunnelState.tunTcp else TunTcpStatus.NOT_CHECKED,
             grade = deriveProfileHealthGrade(
                 tcpProbe = tcpProbe,
                 tlsProbe = tlsProbe,
@@ -112,8 +117,8 @@ internal object ProfileHealthCheckRunner {
             tlsLatencyMs = tlsProbe?.latencyMs,
             tlsError = tlsProbe?.errorMessage,
             tunnelExitStatus = deriveTunnelExitStatus(tunnelState, profile.profile.id),
-            exitIp = tunnelState.publicIp,
-            directIp = tunnelState.directPublicIp,
+            exitIp = tunnelState.publicIp.takeIf { tunnelState.profileId == profile.profile.id },
+            directIp = tunnelState.directPublicIp.takeIf { tunnelState.profileId == profile.profile.id },
             reachablePopularSites = activeSiteProbes.count { it.reachable }
                 .takeIf { activeSiteProbes.isNotEmpty() },
             totalPopularSites = activeSiteProbes.size
@@ -123,11 +128,11 @@ internal object ProfileHealthCheckRunner {
         result
     }
 
-    private fun socketProbe(host: String, port: Int): ProbeOutcome {
+    private fun socketProbe(network: android.net.Network?, host: String, port: Int): ProbeOutcome {
         val startedAt = System.nanoTime()
         return runCatching {
-            Socket().use { socket ->
-                socket.connect(InetSocketAddress(host, port), 3_500)
+            (network?.socketFactory?.createSocket() ?: Socket()).use { socket ->
+                socket.connect(network?.let { InetSocketAddress(it.getByName(host), port) } ?: InetSocketAddress(host, port), 3_500)
             }
             ProbeOutcome(
                 reachable = true,
@@ -141,11 +146,11 @@ internal object ProfileHealthCheckRunner {
         }
     }
 
-    private fun tlsProbe(host: String, port: Int, serverName: String): ProbeOutcome {
+    private fun tlsProbe(network: android.net.Network?, host: String, port: Int, serverName: String): ProbeOutcome {
         val startedAt = System.nanoTime()
         return runCatching {
-            Socket().use { rawSocket ->
-                rawSocket.connect(InetSocketAddress(host, port), 3_500)
+            (network?.socketFactory?.createSocket() ?: Socket()).use { rawSocket ->
+                rawSocket.connect(network?.let { InetSocketAddress(it.getByName(host), port) } ?: InetSocketAddress(host, port), 3_500)
                 val sslSocket = (SSLSocketFactory.getDefault() as SSLSocketFactory)
                     .createSocket(rawSocket, serverName, port, true) as SSLSocket
                 sslSocket.use { secureSocket ->
@@ -169,40 +174,44 @@ internal object ProfileHealthCheckRunner {
         ((System.nanoTime() - startedAtNanos) / 1_000_000L).coerceAtLeast(1L)
 }
 
+private data class Assessment(val grade: ProfileHealthGrade, val summary: String)
+
+private fun assess(
+    tcp: ProbeOutcome,
+    tls: ProbeOutcome?,
+    state: TunnelState,
+    profileId: String,
+): Assessment {
+    val exit = deriveTunnelExitStatus(state, profileId)
+    val sites = activeTunnelSiteProbes(state, profileId)
+    val active = exit != TunnelExitStatus.NOT_CHECKED
+    return when {
+        active && state.tunTcp == TunTcpStatus.FAILED ->
+            Assessment(ProfileHealthGrade.BROKEN, "No HTTPS response through Android VPN")
+        active && (state.resolvingPublicIp || state.tunTcp != TunTcpStatus.PASSED) ->
+            Assessment(ProfileHealthGrade.DEGRADED, "Android VPN path unverified")
+        !tcp.reachable -> Assessment(ProfileHealthGrade.BROKEN, "Server is not reachable")
+        tls?.reachable == false -> Assessment(ProfileHealthGrade.BROKEN, "Server TLS check failed")
+        !active -> Assessment(ProfileHealthGrade.READY, "Profile is ready to connect")
+        exit == TunnelExitStatus.MATCHES_DIRECT ->
+            Assessment(ProfileHealthGrade.DEGRADED, "Exit looks suspicious (same IP as direct)")
+        exit == TunnelExitStatus.UNAVAILABLE || state.directPublicIp.isNullOrBlank() ->
+            Assessment(ProfileHealthGrade.DEGRADED, "Could not compare exit and direct IP")
+        sites.isEmpty() -> Assessment(ProfileHealthGrade.DEGRADED, "No HTTPS checks available")
+        sites.none { it.reachable } -> Assessment(ProfileHealthGrade.BROKEN, "All popular sites failed")
+        sites.any { !it.reachable } -> Assessment(ProfileHealthGrade.DEGRADED, "Some popular sites failed")
+        (tcp.latencyMs ?: 0) > 1_200 || (tls?.latencyMs ?: 0) > 1_500 ->
+            Assessment(ProfileHealthGrade.DEGRADED, "Server response was slow")
+        else -> Assessment(ProfileHealthGrade.HEALTHY, "Android VPN checks passed")
+    }
+}
+
 internal fun deriveProfileHealthGrade(
     tcpProbe: ProbeOutcome,
     tlsProbe: ProbeOutcome?,
     tunnelState: TunnelState,
     profileId: String,
-): ProfileHealthGrade {
-    if (!tcpProbe.reachable) {
-        return ProfileHealthGrade.BROKEN
-    }
-    if (tlsProbe?.reachable == false) {
-        return ProfileHealthGrade.BROKEN
-    }
-
-    val exitStatus = deriveTunnelExitStatus(tunnelState, profileId)
-    val activeSiteProbes = activeTunnelSiteProbes(tunnelState, profileId)
-    if (exitStatus == TunnelExitStatus.DETECTED && activeSiteProbes.isNotEmpty()) {
-        val reachableCount = activeSiteProbes.count { it.reachable }
-        if (reachableCount == 0) {
-            return ProfileHealthGrade.BROKEN
-        }
-        if (reachableCount != activeSiteProbes.size) {
-            return ProfileHealthGrade.DEGRADED
-        }
-    }
-    return when {
-        exitStatus == TunnelExitStatus.NOT_CHECKED -> ProfileHealthGrade.READY
-        exitStatus == TunnelExitStatus.DETECTED &&
-            (tcpProbe.latencyMs ?: 0) <= 1_200 &&
-            ((tlsProbe?.latencyMs ?: 0) <= 1_500 || tlsProbe == null) -> {
-            ProfileHealthGrade.HEALTHY
-        }
-        else -> ProfileHealthGrade.DEGRADED
-    }
-}
+): ProfileHealthGrade = assess(tcpProbe, tlsProbe, tunnelState, profileId).grade
 
 internal fun deriveTunnelExitStatus(
     tunnelState: TunnelState,
@@ -225,33 +234,7 @@ internal fun summarizeProfileHealth(
     tlsProbe: ProbeOutcome?,
     tunnelState: TunnelState,
     profileId: String,
-): String {
-    if (!tcpProbe.reachable) {
-        return "Server is not reachable"
-    }
-    if (tlsProbe?.reachable == false) {
-        return "Reality handshake looks broken"
-    }
-
-    val exitStatus = deriveTunnelExitStatus(tunnelState, profileId)
-    val activeSiteProbes = activeTunnelSiteProbes(tunnelState, profileId)
-    if (exitStatus == TunnelExitStatus.DETECTED && activeSiteProbes.isNotEmpty()) {
-        val reachableCount = activeSiteProbes.count { it.reachable }
-        if (reachableCount == 0) {
-            return "Tunnel exit was detected, but popular site probes are failing"
-        }
-        if (reachableCount != activeSiteProbes.size) {
-            return "Tunnel is up, but some popular sites are still unreachable"
-        }
-    }
-
-    return when (exitStatus) {
-        TunnelExitStatus.NOT_CHECKED -> "Profile is ready to connect"
-        TunnelExitStatus.DETECTED -> "Tunnel is healthy"
-        TunnelExitStatus.UNAVAILABLE -> "Tunnel is up, but exit IP is still unavailable"
-        TunnelExitStatus.MATCHES_DIRECT -> "Tunnel is up, but exit path looks suspicious"
-    }
-}
+): String = assess(tcpProbe, tlsProbe, tunnelState, profileId).summary
 
 private fun activeTunnelSiteProbes(
     tunnelState: TunnelState,

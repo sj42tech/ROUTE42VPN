@@ -1,42 +1,26 @@
 package io.github.sj42tech.route42.ui.screens
 
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Button
-import androidx.compose.material3.OutlinedCard
-import androidx.compose.material3.Text
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import io.github.sj42tech.route42.model.ConnectionProfile
-import io.github.sj42tech.route42.model.DnsMode
-import io.github.sj42tech.route42.model.RoutingMode
-import io.github.sj42tech.route42.model.RoutingProfile
-import io.github.sj42tech.route42.model.RoutingPreset
-import io.github.sj42tech.route42.model.label
-import io.github.sj42tech.route42.tunnel.ProfileHealthCheck
-import io.github.sj42tech.route42.tunnel.TunnelRuntime
-import io.github.sj42tech.route42.tunnel.TunnelStatus
-import io.github.sj42tech.route42.tunnel.TunnelServiceController
-import io.github.sj42tech.route42.ui.rememberTunnelConnectAction
+import io.github.sj42tech.route42.model.*
+import io.github.sj42tech.route42.tunnel.*
+import io.github.sj42tech.route42.ui.components.*
 import io.github.sj42tech.route42.ui.endpointConnectionSummary
-import io.github.sj42tech.route42.ui.components.OptionSelector
-import io.github.sj42tech.route42.ui.components.ProfileHealthCheckCard
-import io.github.sj42tech.route42.ui.components.Route42Scaffold
-import io.github.sj42tech.route42.ui.components.Route42ScreenList
-import io.github.sj42tech.route42.ui.components.TunnelStatusCard
+import io.github.sj42tech.route42.ui.profileStatusLabel
+import io.github.sj42tech.route42.ui.rememberTunnelConnectAction
 
 @Composable
 internal fun ProfileDetailScreen(
     profile: ConnectionProfile,
+    stack: TunStack,
     routingProfile: RoutingProfile,
     routingUsageCount: Int,
     healthCheck: ProfileHealthCheck?,
@@ -49,205 +33,74 @@ internal fun ProfileDetailScreen(
     onOpenAppRouting: () -> Unit,
     onOpenRoutes: () -> Unit,
 ) {
-    val tunnelState = TunnelRuntime.state.collectAsStateWithLifecycle().value
+    val state by TunnelRuntime.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    val requestConnect = rememberTunnelConnectAction()
-    val isSameProfile = tunnelState.profileId == profile.id
-    val isRunningForProfile = isSameProfile && tunnelState.status in setOf(
-        TunnelStatus.STARTING,
-        TunnelStatus.RUNNING,
-        TunnelStatus.STOPPING,
-    )
-
-    fun toggleConnection() {
-        if (isRunningForProfile) {
-            TunnelServiceController.stop(context)
-        } else {
-            requestConnect(profile, routingProfile)
-        }
-    }
+    val connect = rememberTunnelConnectAction(stack)
+    val current = state.profileId == profile.id
+    val active = current && state.status == TunnelStatus.RUNNING
+    val busy = state.status == TunnelStatus.STARTING || state.status == TunnelStatus.STOPPING
+    val action = if (active) "Disconnect" else "Connect"
+    val colors = MaterialTheme.colorScheme
 
     Route42Scaffold(
         title = profile.name,
         onBack = onBack,
+        actions = {
+            TextButton(
+                onClick = onOpenShareCode,
+                modifier = Modifier.semantics { contentDescription = "Show share code for ${profile.name}" },
+            ) { Text("Show Code") }
+        },
     ) { padding ->
-        Route42ScreenList(innerPadding = padding) {
+        Route42ScreenList(innerPadding = padding, contentPadding = PaddingValues(20.dp)) {
             item {
-                OutlinedCard(modifier = Modifier.fillMaxWidth()) {
-                    Column(modifier = Modifier.padding(16.dp)) {
-                        Text(
-                            text = "Connection",
-                            style = androidx.compose.material3.MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Spacer(modifier = Modifier.height(12.dp))
-                        Text(text = "Profile name: ${profile.name}")
-                        Text(text = "Connection type: ${endpointConnectionSummary(profile.endpoint)}")
-                        profile.endpoint.flow?.let { Text(text = "Flow: $it") }
-                        Text(
-                            text = "Sensitive endpoint details are hidden by default for privacy.",
-                            style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
-                        )
-                        Spacer(modifier = Modifier.height(12.dp))
-                        Button(
-                            onClick = ::toggleConnection,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .semantics {
-                                    contentDescription = if (isRunningForProfile) {
-                                        "Disconnect ${profile.name}"
-                                    } else {
-                                        "Connect ${profile.name}"
-                                    }
-                                },
-                        ) {
-                            Text(
-                                when {
-                                    tunnelState.status == TunnelStatus.STARTING && isSameProfile -> "Connecting..."
-                                    tunnelState.status == TunnelStatus.STOPPING && isSameProfile -> "Stopping..."
-                                    isRunningForProfile -> "Disconnect"
-                                    else -> "Connect"
-                                },
-                            )
-                        }
-                        Spacer(modifier = Modifier.height(12.dp))
-                        Button(
-                            onClick = onOpenShareCode,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .semantics { contentDescription = "Show share code for ${profile.name}" },
-                        ) {
-                            Text("Show Code")
-                        }
-                        Spacer(modifier = Modifier.height(12.dp))
-                        TunnelStatusCard(tunnelState = tunnelState)
-                        Spacer(modifier = Modifier.height(12.dp))
-                        ProfileHealthCheckCard(
-                            check = healthCheck,
-                            onRunCheck = onRunHealthCheck,
-                        )
-                        Spacer(modifier = Modifier.height(12.dp))
-                        Text(
-                            text = "Routing",
-                            style = androidx.compose.material3.MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text(text = "Routing profile: ${routingProfile.name}")
-                        if (routingProfile.preset != RoutingPreset.NONE) {
-                            Text(
-                                text = "Preset: ${routingProfile.preset.label()}",
-                                style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
-                            )
-                        }
-                        Text(
-                            text = if (routingUsageCount == 1) {
-                                "Used only by this connection."
-                            } else {
-                                "Shared with $routingUsageCount connections."
-                            },
-                            style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
-                        )
-                        if (routingUsageCount > 1) {
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Text(
-                                text = "Mode, DNS, and route edits below affect every connection that uses this routing profile.",
-                                style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
-                                color = androidx.compose.material3.MaterialTheme.colorScheme.primary,
-                            )
-                        }
-                        Spacer(modifier = Modifier.height(12.dp))
-                        Button(
-                            onClick = onManageRoutingProfile,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text("Choose Routing Profile")
-                        }
-                        Spacer(modifier = Modifier.height(12.dp))
-                        OptionSelector(
-                            title = "Mode",
-                            values = RoutingMode.entries,
-                            selected = routingProfile.mode,
-                            label = RoutingMode::label,
-                            onSelected = onModeSelected,
-                        )
-                        Spacer(modifier = Modifier.height(12.dp))
-                        OptionSelector(
-                            title = "DNS",
-                            values = DnsMode.entries,
-                            selected = routingProfile.dnsMode,
-                            label = DnsMode::label,
-                            onSelected = onDnsSelected,
-                        )
-                        Spacer(modifier = Modifier.height(12.dp))
-                        Button(
-                            onClick = onOpenRoutes,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text("Edit Routes (${routingProfile.rules.size})")
-                        }
-                        Spacer(modifier = Modifier.height(12.dp))
-                        Text(
-                            text = "App scope",
-                            style = androidx.compose.material3.MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text(
-                            text = routingProfile.appRoutingMode.label(),
-                            style = androidx.compose.material3.MaterialTheme.typography.bodyMedium,
-                        )
-                        Text(
-                            text = appRoutingSummary(routingProfile),
-                            style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
-                        )
-                        Spacer(modifier = Modifier.height(12.dp))
-                        Button(
-                            onClick = onOpenAppRouting,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text("Choose Apps")
-                        }
-                    }
-                }
+                Text(profileStatusLabel(state, profile.id), style = MaterialTheme.typography.headlineSmall)
+                Text(
+                    endpointConnectionSummary(profile.endpoint) + "  /  " + (if (active) state.stack ?: stack else stack).label,
+                    color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium,
+                )
+                Spacer(Modifier.height(16.dp))
+                Button(
+                    enabled = !busy,
+                    onClick = { if (active) TunnelServiceController.stop(context) else connect(profile, routingProfile) },
+                    modifier = Modifier.fillMaxWidth().semantics { contentDescription = "$action ${profile.name}" },
+                ) { Text(action) }
             }
             item {
-                OutlinedCard(modifier = Modifier.fillMaxWidth()) {
-                    Column(modifier = Modifier.padding(16.dp)) {
-                        Text(
-                            text = "Import Privacy",
-                            style = androidx.compose.material3.MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text(
-                            text = "Original share links and generated runtime config are not shown or stored after import.",
-                            style = androidx.compose.material3.MaterialTheme.typography.bodyMedium,
-                        )
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text(
-                            text = "Preserved endpoint extras: ${profile.importedShareLink?.extraQueryParameters?.size ?: 0}",
-                            style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
-                        )
-                        Text(
-                            text = "Preserved custom extras: ${profile.importedShareLink?.preservedCustomParameters?.size ?: 0}",
-                            style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
-                        )
-                    }
+                ProfileHealthCheckCard(
+                    check = healthCheck,
+                    tunnel = state.takeIf { active },
+                    onRunCheck = onRunHealthCheck,
+                    busy = busy,
+                )
+            }
+            item {
+                HorizontalDivider(color = colors.outlineVariant)
+                Spacer(Modifier.height(16.dp))
+                Text("Routing", style = MaterialTheme.typography.titleLarge)
+                Text(routingProfile.name, style = MaterialTheme.typography.bodyMedium)
+                if (routingProfile.preset != RoutingPreset.NONE) {
+                    Text("Preset: ${routingProfile.preset.label()}", style = MaterialTheme.typography.bodySmall)
                 }
+                if (routingUsageCount > 1) {
+                    Text("Shared with $routingUsageCount connections. Edits apply to all of them.",
+                        style = MaterialTheme.typography.bodySmall, color = colors.primary)
+                }
+                TextButton(onClick = onManageRoutingProfile) { Text("Choose Routing Profile") }
+                OptionSelector("Mode", RoutingMode.entries, routingProfile.mode, RoutingMode::label, onModeSelected)
+                OptionSelector("DNS", DnsMode.entries, routingProfile.dnsMode, DnsMode::label, onDnsSelected)
+                TextButton(onClick = onOpenRoutes) { Text("Edit Routes (${routingProfile.rules.size})") }
+            }
+            item {
+                HorizontalDivider(color = colors.outlineVariant)
+                Spacer(Modifier.height(16.dp))
+                Text("Apps", style = MaterialTheme.typography.titleLarge)
+                Text(
+                    if (routingProfile.appRoutingMode == AppRoutingMode.ALL_APPS) "All apps"
+                    else "${routingProfile.selectedAppPackages.size} selected apps.",
+                )
+                TextButton(onClick = onOpenAppRouting) { Text("Choose Apps") }
             }
         }
     }
 }
-
-private fun appRoutingSummary(routingProfile: RoutingProfile): String =
-    when (routingProfile.appRoutingMode) {
-        io.github.sj42tech.route42.model.AppRoutingMode.ALL_APPS ->
-            "Every app can enter the VPN; domain rules decide direct or proxy path."
-        io.github.sj42tech.route42.model.AppRoutingMode.ONLY_SELECTED_APPS ->
-            if (routingProfile.selectedAppPackages.isEmpty()) {
-                "No selected apps yet."
-            } else {
-                "${routingProfile.selectedAppPackages.size} selected apps."
-            }
-    }

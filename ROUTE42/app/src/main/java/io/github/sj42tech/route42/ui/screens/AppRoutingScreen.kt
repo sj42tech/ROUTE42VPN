@@ -51,11 +51,12 @@ internal fun AppRoutingScreen(
     onAppPackageSelected: (String, Boolean) -> Unit,
 ) {
     val context = LocalContext.current
-    val installedApps by produceState<List<InstalledAppUiModel>>(emptyList(), context) {
+    val loadedApps by produceState<List<InstalledAppUiModel>?>(null, context) {
         value = withContext(Dispatchers.Default) {
             loadLaunchableApps(context)
         }
     }
+    val installedApps = loadedApps.orEmpty()
     var filter by rememberSaveable { mutableStateOf("") }
     val selectedPackages = routingProfile.selectedAppPackages.toSet()
     val recommendedAppPackages = RecommendedVpnApps.installedPackagesFrom(
@@ -67,6 +68,7 @@ internal fun AppRoutingScreen(
             app.packageName.contains(filter, ignoreCase = true)
     }
     val missingSelectedPackages = routingProfile.selectedAppPackages
+        .filter { loadedApps != null && it.contains(filter, ignoreCase = true) }
         .filterNot { selectedPackage -> installedApps.any { it.packageName == selectedPackage } }
 
     Route42Scaffold(
@@ -107,7 +109,7 @@ internal fun AppRoutingScreen(
                         }
                         Spacer(modifier = Modifier.height(8.dp))
                         Text(
-                            text = recommendedAppsDescription(recommendedAppPackages.size),
+                            text = if (loadedApps == null) "Checking installed apps" else recommendedAppsDescription(recommendedAppPackages.size),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -249,14 +251,14 @@ private fun appRoutingModeDescription(routingProfile: RoutingProfile): String =
         AppRoutingMode.ALL_APPS ->
             "All apps can use the VPN. Domain and CIDR rules still decide direct, proxy, and blocked destinations."
         AppRoutingMode.ONLY_SELECTED_APPS ->
-            "Only selected apps use VPN. This is the safest mode for leaving banks, marketplaces, and government apps outside Route42."
+            "Other apps stay on the regular network."
     }
 
 private fun recommendedAppsDescription(installedRecommendedCount: Int): String =
     if (installedRecommendedCount == 0) {
         "No recommended VPN apps were found on this device yet. You can still select apps manually below."
     } else {
-        "Selects $installedRecommendedCount installed browser, messaging, video, and social apps for VPN. Banks, marketplaces, delivery, and government apps stay outside VPN unless you manually add them."
+        "Replaces your selection with $installedRecommendedCount installed apps."
     }
 
 private data class InstalledAppUiModel(

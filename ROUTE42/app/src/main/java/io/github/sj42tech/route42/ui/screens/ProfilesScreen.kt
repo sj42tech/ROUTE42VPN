@@ -1,57 +1,30 @@
 package io.github.sj42tech.route42.ui.screens
 
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.Button
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedCard
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.runtime.Composable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import io.github.sj42tech.route42.model.ConnectionProfile
-import io.github.sj42tech.route42.model.ProfilesSnapshot
-import io.github.sj42tech.route42.model.ThemeMode
-import io.github.sj42tech.route42.model.isDarkTheme
-import io.github.sj42tech.route42.model.label
-import io.github.sj42tech.route42.model.routingProfileFor
-import io.github.sj42tech.route42.tunnel.ProfileHealthCheck
-import io.github.sj42tech.route42.tunnel.TunnelRuntime
-import io.github.sj42tech.route42.tunnel.TunnelStatus
-import io.github.sj42tech.route42.tunnel.TunnelServiceController
+import io.github.sj42tech.route42.model.*
+import io.github.sj42tech.route42.tunnel.*
+import io.github.sj42tech.route42.ui.components.OptionSelector
+import io.github.sj42tech.route42.ui.components.Route42Scaffold
+import io.github.sj42tech.route42.ui.components.Route42ScreenList
 import io.github.sj42tech.route42.ui.isProfileEnabled
-import io.github.sj42tech.route42.ui.profileConnectionSummary
-import io.github.sj42tech.route42.ui.profileConnectionActionLabel
-import io.github.sj42tech.route42.ui.profileHealthChipLabel
-import io.github.sj42tech.route42.ui.profileHealthSummaryLabel
-import io.github.sj42tech.route42.ui.profileLastCheckChipLabel
-import io.github.sj42tech.route42.ui.profileRouteIpLabels
-import io.github.sj42tech.route42.ui.profileStatusColor
 import io.github.sj42tech.route42.ui.profileStatusLabel
 import io.github.sj42tech.route42.ui.rememberTunnelConnectAction
-import io.github.sj42tech.route42.ui.components.InfoChipRow
-import io.github.sj42tech.route42.ui.components.Route42Scaffold
-import io.github.sj42tech.route42.ui.components.Route42ScreenColumn
-import io.github.sj42tech.route42.ui.components.Route42ScreenList
 
 @Composable
 internal fun ProfilesScreen(
@@ -61,226 +34,132 @@ internal fun ProfilesScreen(
     onImport: () -> Unit,
     onOpenProfile: (String) -> Unit,
     onThemeModeChange: (ThemeMode) -> Unit,
+    onStackChange: (TunStack) -> Unit,
     onDismissStorageRecoveryNotice: () -> Unit,
 ) {
-    val tunnelState = TunnelRuntime.state.collectAsStateWithLifecycle().value
+    val state by TunnelRuntime.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    val requestConnect = rememberTunnelConnectAction()
-
+    val connect = rememberTunnelConnectAction(snapshot.tunStack)
+    var settings by rememberSaveable { mutableStateOf(false) }
+    val colors = MaterialTheme.colorScheme
+    val busy = state.status == TunnelStatus.STARTING || state.status == TunnelStatus.STOPPING
     Route42Scaffold(
         title = "Route42",
         actions = {
-            ThemeSwitchAction(
-                isDarkTheme = snapshot.themeMode.isDarkTheme(),
-                onThemeModeChange = onThemeModeChange,
-            )
-            TextButton(
-                onClick = onImport,
-                modifier = Modifier.semantics { contentDescription = "Import VPN profile" },
-            ) {
-                Text("Import")
-            }
+            TextButton(onClick = { settings = true }) { Text("Settings") }
+            TextButton(onClick = onImport) { Text("Import") }
         },
     ) { padding ->
-        if (snapshot.profiles.isEmpty()) {
-            Route42ScreenColumn(innerPadding = padding) {
-                if (storageRecoveryNotice != null) {
-                    StorageRecoveryNoticeCard(
-                        message = storageRecoveryNotice,
-                        onDismiss = onDismissStorageRecoveryNotice,
-                    )
+        Route42ScreenList(innerPadding = padding, verticalSpacing = 0.dp, contentPadding = PaddingValues(20.dp)) {
+            if (storageRecoveryNotice != null) {
+                item {
+                    Text(storageRecoveryNotice, color = colors.error)
+                    TextButton(onClick = onDismissStorageRecoveryNotice) { Text("Dismiss") }
                 }
-                EmptyProfilesState(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth(),
-                    onImport = onImport,
-                )
             }
-        } else {
-            Route42ScreenList(
-                innerPadding = padding,
-                verticalSpacing = 12.dp,
-            ) {
-                if (storageRecoveryNotice != null) {
-                    item {
-                        StorageRecoveryNoticeCard(
-                            message = storageRecoveryNotice,
-                            onDismiss = onDismissStorageRecoveryNotice,
+            item {
+                val status = when (state.status) {
+                    TunnelStatus.RUNNING -> "Connected"
+                    TunnelStatus.STOPPED -> "Disconnected"
+                    TunnelStatus.STARTING -> "Connecting"
+                    TunnelStatus.STOPPING -> "Disconnecting"
+                    TunnelStatus.ERROR -> "Connection failed"
+                }
+                val check = profileHealthChecks[state.profileId]
+                val failed = state.tunTcp == TunTcpStatus.FAILED || check?.grade == ProfileHealthGrade.BROKEN
+                val accent = when {
+                    state.status == TunnelStatus.ERROR -> colors.error
+                    state.status == TunnelStatus.RUNNING && failed -> colors.error
+                    state.status == TunnelStatus.RUNNING -> colors.primary
+                    else -> colors.outline
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 14.dp)) {
+                    Box(Modifier.size(10.dp).background(accent, CircleShape))
+                    Spacer(Modifier.width(12.dp))
+                    Text(status, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold)
+                }
+                val detail = when {
+                    state.status == TunnelStatus.ERROR -> state.errorMessage ?: "Check your profile"
+                    state.status != TunnelStatus.RUNNING -> "VPN  /  ${snapshot.tunStack.label}"
+                    state.resolvingPublicIp -> "Checking Android VPN"
+                    failed -> "Check failed. Open the active profile."
+                    state.tunTcp != TunTcpStatus.PASSED -> "Android VPN unverified"
+                    else -> "${state.stack?.label}  /  TCP passed  /  ${check?.grade?.label() ?: "Checking"}"
+                }
+                Text(
+                    detail, Modifier.padding(top = 6.dp, bottom = 34.dp),
+                    color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+                Text("CONNECTIONS", style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+                Spacer(Modifier.height(10.dp))
+                HorizontalDivider(color = colors.outlineVariant)
+            }
+            if (snapshot.profiles.isEmpty()) {
+                item {
+                    Spacer(Modifier.height(24.dp))
+                    Text("No profiles yet", style = MaterialTheme.typography.titleLarge)
+                    Text("Scan a code or paste a VLESS link.", color = colors.onSurfaceVariant)
+                    Spacer(Modifier.height(16.dp))
+                    Button(onClick = onImport) { Text("Import Link") }
+                }
+            }
+            items(snapshot.profiles, key = ConnectionProfile::id) { profile ->
+                val routing = snapshot.routingProfileFor(profile)
+                val active = isProfileEnabled(state, profile.id)
+                val action = if (active) "Disconnect" else "Connect"
+                val scope = if (routing.appRoutingMode == AppRoutingMode.ALL_APPS) "All apps"
+                    else "${routing.selectedAppPackages.size} apps"
+                val mode = if (routing.preset != RoutingPreset.NONE && routing.mode == RoutingMode.RULE)
+                    routing.preset.label() else routing.mode.label()
+                Row(
+                    Modifier.fillMaxWidth().padding(vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f).clickable { onOpenProfile(profile.id) }.padding(vertical = 12.dp, horizontal = 2.dp)) {
+                        Text(
+                            profile.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            "$mode  /  $scope", color = colors.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
+                        val check = profileHealthChecks[profile.id]
+                        val latency = check?.tcpLatencyMs?.let { "  /  $it ms" }.orEmpty()
+                        Text(
+                            profileStatusLabel(state, profile.id) + latency,
+                            color = if (active) colors.primary else colors.onSurfaceVariant,
+                            style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
                     }
+                    Button(
+                        enabled = !busy,
+                        onClick = { if (active) TunnelServiceController.stop(context) else connect(profile, routing) },
+                        modifier = Modifier.width(116.dp).semantics { contentDescription = "$action ${profile.name}" },
+                        contentPadding = PaddingValues(horizontal = 6.dp),
+                        colors = if (active) ButtonDefaults.buttonColors() else ButtonDefaults.filledTonalButtonColors(),
+                    ) { Text(action, maxLines = 1) }
                 }
-                items(snapshot.profiles, key = ConnectionProfile::id) { profile ->
-                    val routingProfile = snapshot.routingProfileFor(profile)
-                    val healthCheck = profileHealthChecks[profile.id]
-                    val isBusy = tunnelState.status in setOf(
-                        TunnelStatus.STARTING,
-                        TunnelStatus.STOPPING,
-                    )
-                    val isProfileActive = isProfileEnabled(tunnelState, profile.id)
-                    val connectionActionLabel = profileConnectionActionLabel(tunnelState, profile.id)
-
-                    OutlinedCard(
-                        modifier = Modifier.fillMaxWidth(),
-                        onClick = { onOpenProfile(profile.id) },
-                    ) {
-                        Column(modifier = Modifier.padding(16.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Column(
-                                    modifier = Modifier.weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    Text(
-                                        text = profile.name,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Text(
-                                        text = profileConnectionSummary(profile),
-                                        style = MaterialTheme.typography.bodyMedium,
-                                    )
-                                    Text(
-                                        text = profileStatusLabel(tunnelState, profile.id),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = profileStatusColor(tunnelState, profile.id),
-                                        fontWeight = FontWeight.Medium,
-                                    )
-                                    Text(
-                                        text = profileHealthSummaryLabel(healthCheck),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                    profileRouteIpLabels(tunnelState, profile.id).forEach { label ->
-                                        Text(
-                                            text = label,
-                                            style = MaterialTheme.typography.bodySmall,
-                                        )
-                                    }
-                                }
-                                Button(
-                                    enabled = !isBusy,
-                                    onClick = {
-                                        if (isProfileActive) {
-                                            TunnelServiceController.stop(context)
-                                        } else {
-                                            requestConnect(profile, routingProfile)
-                                        }
-                                    },
-                                    modifier = Modifier.semantics {
-                                        contentDescription = "$connectionActionLabel ${profile.name}"
-                                    },
-                                ) {
-                                    Text(connectionActionLabel)
-                                }
-                            }
-                            Spacer(modifier = Modifier.height(10.dp))
-                            InfoChipRow(
-                                labels = buildList {
-                                    profileHealthChipLabel(healthCheck)?.let(::add)
-                                    profileLastCheckChipLabel(healthCheck)?.let(::add)
-                                    add(routingProfile.mode.label())
-                                    add(routingProfile.dnsMode.label())
-                                    add("${routingProfile.rules.size} rules")
-                                },
-                            )
-                        }
-                    }
-                }
+                HorizontalDivider(color = colors.outlineVariant)
             }
         }
     }
-}
 
-@Composable
-private fun StorageRecoveryNoticeCard(
-    message: String,
-    onDismiss: () -> Unit,
-) {
-    OutlinedCard(modifier = Modifier.fillMaxWidth()) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Text(
-                text = "Storage Recovery",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
-            )
-            Text(
-                text = message,
-                style = MaterialTheme.typography.bodyMedium,
-            )
-            TextButton(onClick = onDismiss) {
-                Text("Dismiss")
-            }
-        }
-    }
-}
-
-@Composable
-private fun ThemeSwitchAction(
-    isDarkTheme: Boolean,
-    onThemeModeChange: (ThemeMode) -> Unit,
-) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        modifier = Modifier.padding(end = 4.dp),
-    ) {
-        Text(
-            text = "Dark",
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Switch(
-            checked = isDarkTheme,
-            onCheckedChange = { enabled ->
-                onThemeModeChange(if (enabled) ThemeMode.DARK else ThemeMode.LIGHT)
+    if (settings) {
+        AlertDialog(
+            onDismissRequest = { settings = false },
+            title = { Text("Settings") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    OptionSelector("Appearance", ThemeMode.entries, snapshot.themeMode,
+                        { if (it.isDarkTheme()) "Dark" else "Light" }, onThemeModeChange)
+                    HorizontalDivider()
+                    OptionSelector("Advanced / VPN stack", TunStack.entries, snapshot.tunStack, TunStack::label, onStackChange)
+                    Text("gVisor is recommended. System uses Android's TCP stack. Changes apply to all profiles on the next connection.")
+                }
             },
-            modifier = Modifier
-                .scale(0.8f)
-                .semantics { contentDescription = "Toggle dark theme" },
-            thumbContent = null,
-            colors = SwitchDefaults.colors(
-                checkedTrackColor = MaterialTheme.colorScheme.primary,
-                checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
-                uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant,
-                uncheckedBorderColor = MaterialTheme.colorScheme.outline,
-            ),
+            confirmButton = { TextButton(onClick = { settings = false }) { Text("Done") } },
         )
-    }
-}
-
-@Composable
-private fun EmptyProfilesState(
-    modifier: Modifier = Modifier,
-    onImport: () -> Unit,
-) {
-    Box(
-        modifier = modifier.padding(24.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(
-                text = "No profiles yet",
-                style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.SemiBold,
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-            Text(
-                text = "Import a regular vless:// link or a link with Route42 routing parameters.",
-                style = MaterialTheme.typography.bodyMedium,
-            )
-            Spacer(modifier = Modifier.height(16.dp))
-            Button(onClick = onImport) {
-                Text("Import Link")
-            }
-        }
     }
 }

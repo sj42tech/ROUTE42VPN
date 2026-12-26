@@ -20,7 +20,12 @@ import io.github.sj42tech.route42.model.RoutingPreset
 import io.github.sj42tech.route42.model.RoutingRule
 import io.github.sj42tech.route42.model.RoutingRuleSource
 import io.github.sj42tech.route42.model.ThemeMode
-import io.github.sj42tech.route42.model.migrated
+import io.github.sj42tech.route42.model.TunStack
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.map
 import io.github.sj42tech.route42.model.routingProfileFor
 import io.github.sj42tech.route42.tunnel.ProfileHealthCheck
 import io.github.sj42tech.route42.tunnel.ProfileHealthCheckRunner
@@ -39,12 +44,12 @@ import kotlinx.coroutines.launch
 class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val repository = ProfilesRepository(application.applicationContext)
     private val mutableProfileHealthChecks = MutableStateFlow<Map<String, ProfileHealthCheck>>(emptyMap())
-    private val autoHealthCheckSignatures = mutableMapOf<String, String>()
+    private val healthJobs = mutableMapOf<String, Job>()
 
     val snapshot = repository.profiles.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
-        initialValue = ProfilesSnapshot(),
+        initialValue = null,
     )
     val storageRecoveryNotice = ProfilesRecoveryNotice.message.stateIn(
         scope = viewModelScope,
@@ -55,7 +60,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         viewModelScope.launch {
-            TunnelRuntime.state.collectLatest(::handleTunnelStateForHealthCheck)
+            TunnelRuntime.state
+                .map { it.copy(logs = emptyList()) }
+                .distinctUntilChanged()
+                .combine(snapshot.filterNotNull()) { tunnel, saved -> tunnel to saved }
+                .collectLatest { (tunnel, saved) -> handleTunnelStateForHealthCheck(tunnel, saved) }
         }
     }
 
@@ -63,6 +72,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun dismissStorageRecoveryNotice() {
         ProfilesRecoveryNotice.dismiss()
+    }
+
+    fun setTunStack(stack: TunStack) {
+        viewModelScope.launch { repository.setTunStack(stack) }
     }
 
     fun setThemeMode(themeMode: ThemeMode) {
@@ -152,59 +165,50 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun runProfileHealthCheck(profile: ConnectionProfile, routingProfile: RoutingProfile) {
-        mutableProfileHealthChecks.update { currentChecks ->
-            currentChecks + (profile.id to ProfileHealthCheck(
-                running = true,
-                summary = "Checking profile and tunnel path...",
-            ))
-        }
-        viewModelScope.launch {
-            val resolvedProfile = ConnectionProfileWithRouting(
-                profile = profile,
-                routingProfile = routingProfile,
-            )
-            val result = ProfileHealthCheckRunner.run(
-                profile = resolvedProfile,
-                configCheck = {
-                    val config = SingBoxConfigGenerator.generate(resolvedProfile)
-                    Libbox.checkConfig(config)
-                },
-                tunnelState = TunnelRuntime.state.value,
-            )
-            mutableProfileHealthChecks.update { currentChecks ->
-                currentChecks + (profile.id to result)
-            }
+        val state = TunnelRuntime.state.value
+        if (state.status == TunnelStatus.RUNNING && state.profileId == profile.id) {
+            TunnelRuntime.requestCheck(profile.id)
+        } else {
+            checkEndpoint(profile, routingProfile, state, snapshot.value?.tunStack ?: return)
         }
     }
 
-    private fun handleTunnelStateForHealthCheck(tunnelState: TunnelState) {
-        if (tunnelState.status !in setOf(TunnelStatus.RUNNING, TunnelStatus.STARTING)) {
-            autoHealthCheckSignatures.clear()
+    private fun handleTunnelStateForHealthCheck(state: TunnelState, saved: ProfilesSnapshot) {
+        val activeId = state.profileId.takeIf { state.status == TunnelStatus.RUNNING }
+        mutableProfileHealthChecks.update { checks ->
+            checks.filter { (id, check) -> check.checkId == null || (id == activeId && check.checkId == state.checkId) }
+        }
+        val profile = saved.profiles.firstOrNull { it.id == activeId } ?: return
+        val last = mutableProfileHealthChecks.value[profile.id]
+        if (last?.checkId == state.checkId) return
+        healthJobs.remove(profile.id)?.cancel()
+        if (state.resolvingPublicIp) {
+            mutableProfileHealthChecks.update { it - profile.id }
             return
         }
+        checkEndpoint(profile, saved.routingProfileFor(profile), state, state.stack ?: saved.tunStack)
+    }
 
-        val profileId = tunnelState.profileId ?: return
-        if (tunnelState.status != TunnelStatus.RUNNING) {
-            return
+    private fun checkEndpoint(
+        profile: ConnectionProfile,
+        routing: RoutingProfile,
+        state: TunnelState,
+        stack: TunStack,
+    ) {
+        val checkId = state.checkId.takeIf { state.status == TunnelStatus.RUNNING && state.profileId == profile.id }
+        healthJobs.remove(profile.id)?.cancel()
+        mutableProfileHealthChecks.update { it + (profile.id to ProfileHealthCheck(running = true, checkId = checkId)) }
+        healthJobs[profile.id] = viewModelScope.launch {
+            val resolved = ConnectionProfileWithRouting(profile, routing)
+            val result = ProfileHealthCheckRunner.run(
+                profile = resolved,
+                configCheck = { Libbox.checkConfig(SingBoxConfigGenerator.generate(resolved, stack)) },
+                tunnelState = state,
+            )
+            val now = TunnelRuntime.state.value
+            if (checkId != null && (now.status != TunnelStatus.RUNNING || now.checkId != checkId)) return@launch
+            mutableProfileHealthChecks.update { it + (profile.id to result.copy(checkId = checkId)) }
         }
-
-        val signature = listOf(
-            tunnelState.status.name,
-            tunnelState.publicIp.orEmpty(),
-            tunnelState.directPublicIp.orEmpty(),
-        ).joinToString("|")
-        val latestCheck = mutableProfileHealthChecks.value[profileId]
-        if (autoHealthCheckSignatures[profileId] == signature || latestCheck?.running == true) {
-            return
-        }
-
-        val migratedSnapshot = snapshot.value.migrated()
-        val profile = migratedSnapshot.profiles.firstOrNull { it.id == profileId } ?: return
-        autoHealthCheckSignatures[profileId] = signature
-        runProfileHealthCheck(
-            profile = profile,
-            routingProfile = migratedSnapshot.routingProfileFor(profile),
-        )
     }
 
     companion object {

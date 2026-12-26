@@ -2,6 +2,8 @@ name: Release APK
 
 on:
   push:
+    branches:
+      - "codex/android17-0.1.10"
     tags:
       - "v*"
   workflow_dispatch:
@@ -68,6 +70,16 @@ jobs:
             ./gradlew --no-daemon testDebugUnitTest assembleRelease
           fi
 
+      - name: Verify the APK against the existing Route42 signing certificate
+        shell: bash
+        run: |
+          set -euo pipefail
+          signer="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -1)"
+          apk=app/build/outputs/apk/release/app-release.apk
+          cert="$("$signer" verify --print-certs "$apk" | awk -F': ' '/certificate SHA-256 digest:/ {print $2}')"
+          test "$cert" = "abef2eff8c89f637ba4896de37e581bcca6ac389eecb153f4768304e010790fe"
+          sha256sum "$apk"
+
       - name: Prepare release artifact
         id: asset
         shell: bash
@@ -75,6 +87,8 @@ jobs:
           mkdir -p dist
           if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
             version="${GITHUB_REF_NAME}"
+          elif [[ "${GITHUB_REF_NAME}" == "codex/android17-0.1.10" ]]; then
+            version="0.1.10-rc-${GITHUB_RUN_NUMBER}"
           else
             version="manual-${GITHUB_RUN_NUMBER}"
           fi

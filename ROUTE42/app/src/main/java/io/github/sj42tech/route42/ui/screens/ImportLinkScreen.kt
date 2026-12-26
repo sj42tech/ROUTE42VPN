@@ -55,9 +55,9 @@ internal fun ImportLinkScreen(
         parsedProfile?.let { profilesSnapshot.findMatchingImportedProfile(it.profile) }
     }
     val parseError = parseResult?.exceptionOrNull()?.message
-    val configError = remember(parsedProfile) {
+    val configError = remember(parsedProfile, profilesSnapshot.tunStack) {
         parsedProfile?.let { profile ->
-            runCatching { SingBoxConfigGenerator.generate(profile) }
+            runCatching { SingBoxConfigGenerator.generate(profile, profilesSnapshot.tunStack) }
                 .exceptionOrNull()
                 ?.message
         }
@@ -85,6 +85,7 @@ internal fun ImportLinkScreen(
                     modifier = Modifier.fillMaxWidth(),
                     label = { Text("VLESS or custom VLESS link") },
                     minLines = 4,
+                    maxLines = 4,
                     supportingText = {
                         Text("Supports scanned Data Matrix or QR codes with vless:// links and Route42 routing parameters.")
                     },

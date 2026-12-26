@@ -1,6 +1,8 @@
 package io.github.sj42tech.route42.model
 
 import java.util.UUID
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
@@ -13,6 +15,8 @@ data class ConnectionProfile(
     @SerialName("routing")
     val legacyRouting: RoutingProfile? = null,
     val importedShareLink: ImportedShareLink? = null,
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault
     val createdAtEpochMillis: Long = System.currentTimeMillis(),
 )
 

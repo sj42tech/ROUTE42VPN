@@ -13,6 +13,8 @@ import kotlinx.serialization.json.put
 
 @Suppress("UNUSED_PARAMETER")
 internal fun buildRouteConfig(profile: ConnectionProfile, routingProfile: RoutingProfile): JsonObject = buildJsonObject {
+    // Let libbox protect outbound sockets while the diagnostic client uses the VPN.
+    put("auto_detect_interface", true)
     put(
         "final",
         when (routingProfile.mode) {

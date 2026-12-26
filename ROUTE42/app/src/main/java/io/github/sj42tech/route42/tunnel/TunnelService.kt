@@ -1,8 +1,7 @@
 package io.github.sj42tech.route42.tunnel
 
 import android.content.Intent
-import android.net.ConnectivityManager
-import android.net.LinkProperties
+import android.net.Network
 import android.net.VpnService
 import android.os.Build
 import android.os.IBinder
@@ -10,7 +9,16 @@ import android.os.ParcelFileDescriptor
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import io.github.sj42tech.route42.Route42Application
+import io.github.sj42tech.route42.model.TunStack
 import io.nekohasekai.libbox.CommandServer
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import io.nekohasekai.libbox.CommandServerHandler
 import io.nekohasekai.libbox.ConnectionOwner
 import io.nekohasekai.libbox.InterfaceUpdateListener
@@ -40,14 +48,12 @@ class TunnelService : VpnService(), PlatformInterface, CommandServerHandler {
     private val resolverNetworkController by lazy {
         ResolverNetworkController(
             connectivity = Route42Application.connectivity,
-            applyUnderlyingNetworks = ::setUnderlyingNetworks,
-            bindProcessToNetwork = Route42Application.connectivity::bindProcessToNetwork,
-            log = TunnelRuntime::appendLog,
+            onNetworkChanged = ::underlyingNetworkChanged,
         )
     }
 
-    private val defaultMonitorCallbacks = ConcurrentHashMap<InterfaceUpdateListener, ConnectivityManager.NetworkCallback>()
-
+    private val interfaceListeners = ConcurrentHashMap.newKeySet<InterfaceUpdateListener>()
+    private var checkJob: Job? = null
     private var commandServer: CommandServer? = null
     private var tunDescriptor: ParcelFileDescriptor? = null
     private var currentProfileId: String? = null
@@ -151,14 +157,14 @@ class TunnelService : VpnService(), PlatformInterface, CommandServerHandler {
         currentProfileName = profileName
         currentConfig = config
         currentOnlySelectedAppsUseVpn = onlySelectedAppsUseVpn
-        resolverNetworkController.start()
-        resolverNetworkController.bindProcess()
 
         withContext(Dispatchers.Main) {
             ensureTunnelForeground(profileName, "Starting tunnel")
         }
 
         runCatching {
+            resolverNetworkController.start()
+            TunnelRuntime.underlyingNetwork = resolverNetworkController.currentNetwork
             Libbox.checkConfig(config)
             if (Route42Application.diagnosticsEnabled) {
                 TunnelDiagnostics.logUpstreamReachability(
@@ -172,21 +178,12 @@ class TunnelService : VpnService(), PlatformInterface, CommandServerHandler {
                 it.start()
                 commandServer = it
             }
-            server.startOrReloadService(
-                config,
-                OverrideOptions().apply {
-                    autoRedirect = false
-                    if (!onlySelectedAppsUseVpn) {
-                        // Exclude the VPN app itself so libbox control and outbound sockets
-                        // reach the upstream network directly instead of re-entering the TUN.
-                        excludePackage = SimpleStringIterator(listOf(packageName))
-                    }
-                },
-            )
-            TunnelRuntime.setRunning(profileId, profileName)
-            serviceScope.launch {
-                refreshRouteAddresses(profileId, config)
-            }
+            server.startOrReloadService(config, OverrideOptions().apply { autoRedirect = false })
+            val stackValue = Json.parseToJsonElement(config).jsonObject.getValue("inbounds")
+                .jsonArray.first().jsonObject.getValue("stack").jsonPrimitive.content
+            val stack = TunStack.entries.first { it.configValue == stackValue }
+            TunnelRuntime.setRunning(profileId, profileName, stack)
+            checkJob = serviceScope.launch { observeChecks(profileId) }
             withContext(Dispatchers.Main) {
                 ensureTunnelForeground(profileName, "Tunnel connected")
             }
@@ -195,15 +192,16 @@ class TunnelService : VpnService(), PlatformInterface, CommandServerHandler {
                 TunnelRuntime.appendLog("tunnel start cancelled")
                 return@onFailure
             }
-            TunnelRuntime.setError("Tunnel start failed: ${it.message}")
-            Log.e(TAG, "startTunnel", it)
-            stopTunnel("Tunnel failed")
+            Log.e(TAG, "Tunnel start failed: ${it.javaClass.simpleName}")
+            stopTunnel("Tunnel failed", failed = true)
         }
     }
 
-    private fun stopTunnel(reason: String? = null) {
+    private fun stopTunnel(reason: String? = null, failed: Boolean = false) {
         if (stopping) return
         stopping = true
+        checkJob?.cancel()
+        checkJob = null
         TunnelRuntime.setStopping()
         serviceScope.launch {
             runCatching { commandServer?.closeService() }
@@ -212,22 +210,18 @@ class TunnelService : VpnService(), PlatformInterface, CommandServerHandler {
             runCatching { tunDescriptor?.close() }
             tunDescriptor = null
             resolverNetworkController.stop()
-            defaultMonitorCallbacks.values.forEach { callback ->
-                runCatching { Route42Application.connectivity.unregisterNetworkCallback(callback) }
-            }
-            defaultMonitorCallbacks.clear()
+            interfaceListeners.clear()
+            TunnelRuntime.underlyingNetwork = null
             currentProfileId = null
             currentProfileName = null
             currentConfig = null
             currentOnlySelectedAppsUseVpn = false
             val nextConnection = pendingConnection
             pendingConnection = null
-            runCatching {
-                Route42Application.connectivity.bindProcessToNetwork(null)
-            }
             withContext(Dispatchers.Main) {
                 stopForeground(STOP_FOREGROUND_REMOVE)
-                TunnelRuntime.setStopped(reason)
+                if (failed) TunnelRuntime.setError("Check your connection and selected apps")
+                else TunnelRuntime.setStopped(reason)
                 stopping = false
                 if (nextConnection == null) {
                     stopSelf()
@@ -275,31 +269,44 @@ class TunnelService : VpnService(), PlatformInterface, CommandServerHandler {
         TunnelRuntime.appendLog(message); Log.d(TAG, message)
     }
 
-    private fun refreshRouteAddresses(profileId: String, config: String) {
-        val resolved = TunnelAddressResolver.resolve(
-            config = config,
-            resolverNetwork = resolverNetworkController.currentNetwork,
-            connectivity = Route42Application.connectivity,
-            log = TunnelRuntime::appendLog,
-        )
-        val activeState = TunnelRuntime.state.value
-        if (activeState.profileId == profileId && activeState.status == TunnelStatus.RUNNING) {
-            TunnelRuntime.setResolvedAddresses(
-                publicIp = resolved.publicIp,
-                directPublicIp = resolved.directPublicIp,
-                localNetworkIp = resolved.localNetworkIp,
-                tunnelSiteProbes = resolved.tunnelSiteProbes,
-            )
+    private fun underlyingNetworkChanged(network: Network?) {
+        TunnelRuntime.underlyingNetwork = network
+        if (stopping) return
+        val networks = network?.let { arrayOf(it) } ?: emptyArray()
+        if (tunDescriptor != null) runCatching { setUnderlyingNetworks(networks) }
+        currentProfileId?.let(TunnelRuntime::requestCheck)
+        serviceScope.launch {
+            if (stopping || resolverNetworkController.currentNetwork != network) return@launch
+            interfaceListeners.forEach { publishDefaultInterfaceSnapshot(it, network) }
+        }
+    }
+
+    private suspend fun observeChecks(profileId: String) {
+        TunnelRuntime.state.map { state ->
+            state.checkId.takeIf {
+                state.status == TunnelStatus.RUNNING && state.profileId == profileId && state.resolvingPublicIp
+            }
+        }.distinctUntilChanged().collectLatest { checkId ->
+            if (checkId == null) return@collectLatest
+            delay(600)
+            val result = try {
+                TunnelAddressResolver.resolve(resolverNetworkController.currentNetwork, Route42Application.connectivity)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                ResolvedTunnelAddresses()
+            }
+            TunnelRuntime.finishCheck(checkId, result)
         }
     }
 
     override fun localDNSTransport(): LocalDNSTransport =
         AndroidLocalDnsTransport(resolverNetworkController::requireNetwork)
 
-    override fun usePlatformAutoDetectInterfaceControl(): Boolean = false
+    override fun usePlatformAutoDetectInterfaceControl(): Boolean = true
 
     override fun autoDetectInterfaceControl(fd: Int) {
-        protect(fd)
+        check(protect(fd)) { "VPN socket protection failed" }
     }
 
     override fun openTun(options: TunOptions): Int {
@@ -323,7 +330,7 @@ class TunnelService : VpnService(), PlatformInterface, CommandServerHandler {
             builder.addAddress(prefix.address(), prefix.prefix())
         }
 
-        configureTunBuilder(builder, options, TunnelRuntime::appendLog)
+        configureTunBuilder(builder, options, packageName, currentOnlySelectedAppsUseVpn, TunnelRuntime::appendLog)
 
         val newDescriptor = builder.establish() ?: error("Failed to establish VPN interface")
         tunDescriptor?.close()
@@ -348,34 +355,12 @@ class TunnelService : VpnService(), PlatformInterface, CommandServerHandler {
     )
 
     override fun startDefaultInterfaceMonitor(listener: InterfaceUpdateListener) {
-        val callback = object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: android.net.Network) {
-                publishDefaultInterfaceSnapshot(listener, resolverNetworkController.currentNetwork)
-            }
-
-            override fun onLost(network: android.net.Network) {
-                publishDefaultInterfaceSnapshot(listener, resolverNetworkController.currentNetwork)
-            }
-
-            override fun onCapabilitiesChanged(
-                network: android.net.Network,
-                networkCapabilities: android.net.NetworkCapabilities,
-            ) {
-                publishDefaultInterfaceSnapshot(listener, resolverNetworkController.currentNetwork)
-            }
-
-            override fun onLinkPropertiesChanged(network: android.net.Network, linkProperties: LinkProperties) {
-                publishDefaultInterfaceSnapshot(listener, resolverNetworkController.currentNetwork)
-            }
-        }
-        defaultMonitorCallbacks[listener] = callback
-        Route42Application.connectivity.registerDefaultNetworkCallback(callback)
+        interfaceListeners.add(listener)
         publishDefaultInterfaceSnapshot(listener, resolverNetworkController.currentNetwork)
     }
 
     override fun closeDefaultInterfaceMonitor(listener: InterfaceUpdateListener) {
-        val callback = defaultMonitorCallbacks.remove(listener) ?: return
-        runCatching { Route42Application.connectivity.unregisterNetworkCallback(callback) }
+        interfaceListeners.remove(listener)
     }
 
     override fun getInterfaces(): NetworkInterfaceIterator = collectNetworkInterfaces()

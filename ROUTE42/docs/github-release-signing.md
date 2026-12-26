@@ -31,10 +31,15 @@ The `Release APK` workflow:
 2. decodes the keystore into a temporary file on the runner;
 3. exports `ROUTE42_KEYSTORE_PATH` for Gradle;
 4. runs tests and builds a signed `release` APK;
-5. uploads the APK as a workflow artifact;
+5. verifies the APK signer against the existing Route42 release certificate and uploads the APK as a workflow artifact;
 6. publishes the APK to GitHub Releases when the workflow runs from a tag like `v0.1.0`.
 
-Manual workflow runs create a downloadable signed artifact without publishing a GitHub Release.
+Manual runs from a branch create a downloadable signed artifact without publishing a GitHub Release.
+For the Android 17 candidate only, a push to `codex/android17-0.1.10` also triggers signing.
+Keep this trigger on the review branch only. Do not tag the candidate. A workflow artifact is
+not a private store: never include private profiles or credentials in the APK.
+Compare the signed APK with the installed package before an in-place update. On a signature
+mismatch, stop. Do not uninstall the existing app or generate a replacement signing key.
 
 ## How To Generate `ROUTE42_KEYSTORE_BASE64`
 

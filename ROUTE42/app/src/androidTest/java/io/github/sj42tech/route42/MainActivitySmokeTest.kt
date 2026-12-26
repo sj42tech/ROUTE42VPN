@@ -13,7 +13,9 @@ class MainActivitySmokeTest {
 
     @Test
     fun opensImportScreenFromMainToolbar() {
-        composeRule.onNodeWithText("Route42").assertIsDisplayed()
+        composeRule.waitUntil(5_000) {
+            runCatching { composeRule.onNodeWithText("Route42").assertIsDisplayed() }.isSuccess
+        }
         composeRule.onNodeWithText("Import").assertIsDisplayed().performClick()
         composeRule.onNodeWithText("Import Link").assertIsDisplayed()
         composeRule.onNodeWithText("Scan Code").assertIsDisplayed()

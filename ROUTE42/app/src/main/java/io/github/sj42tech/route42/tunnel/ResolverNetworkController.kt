@@ -1,99 +1,78 @@
 package io.github.sj42tech.route42.tunnel
 
 import android.net.ConnectivityManager
+import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
 
 internal class ResolverNetworkController(
     private val connectivity: ConnectivityManager,
-    private val applyUnderlyingNetworks: (Array<Network>?) -> Unit,
-    private val bindProcessToNetwork: (Network?) -> Boolean,
-    private val log: (String) -> Unit,
+    private val onNetworkChanged: (Network?) -> Unit,
 ) {
+    @Volatile
     var currentNetwork: Network? = null
         private set
 
-    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private var callback: ConnectivityManager.NetworkCallback? = null
+    private var interfaceName: String? = null
 
+    @Synchronized
     fun start() {
-        currentNetwork = connectivity.activeNetwork
-        syncUnderlyingNetworks()
-        if (networkCallback != null) return
+        if (callback != null) return
+        currentNetwork = connectivity.activeNetwork?.takeIf { network ->
+            connectivity.getNetworkCapabilities(network)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) == true
+        }
+        interfaceName = currentNetwork?.let { connectivity.getLinkProperties(it)?.interfaceName }
+        val request = NetworkRequest.Builder()
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED)
+            .build()
+        val observer = object : ConnectivityManager.NetworkCallback() {
+            private var best: Network? = null
 
-        val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
-                updateNetwork(network)
+                best = network
             }
 
-            override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
-                updateNetwork(network, networkCapabilities)
+            override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) {
+                if (best == network && properties.interfaceName != null) {
+                    publish(this, network, properties.interfaceName)
+                }
             }
 
             override fun onLost(network: Network) {
-                if (currentNetwork == network) {
-                    currentNetwork = null
-                    syncUnderlyingNetworks()
-                }
+                if (best == network) best = null
+                if (network == currentNetwork) publish(this, null, null)
             }
         }
-
-        val request = NetworkRequest.Builder()
-            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-            .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED)
-            .build()
-
-        runCatching {
-            connectivity.requestNetwork(request, callback)
-            networkCallback = callback
+        callback = observer
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            connectivity.registerBestMatchingNetworkCallback(request, observer, Handler(Looper.getMainLooper()))
+        } else {
+            connectivity.requestNetwork(request, observer)
         }
     }
 
-    fun stop() {
-        networkCallback?.let { callback ->
-            runCatching { connectivity.unregisterNetworkCallback(callback) }
-        }
-        networkCallback = null
-        currentNetwork = null
-    }
-
-    fun requireNetwork(): Network {
-        currentNetwork?.let { return it }
-        val activeNetwork = connectivity.activeNetwork
-        if (activeNetwork != null) {
-            val capabilities = connectivity.getNetworkCapabilities(activeNetwork)
-            if (capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) != true) {
-                currentNetwork = activeNetwork
-                syncUnderlyingNetworks()
-                return activeNetwork
-            }
-        }
-        error("Missing underlying network for DNS resolution")
-    }
-
-    fun bindProcess() {
-        val network = runCatching { requireNetwork() }.getOrNull() ?: return
-        val isBound = bindProcessToNetwork(network)
-        log("bound process to underlying network: $isBound")
-    }
-
-    private fun updateNetwork(
-        network: Network,
-        capabilities: NetworkCapabilities? = connectivity.getNetworkCapabilities(network),
-    ) {
-        if (capabilities == null || capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
-            return
-        }
+    @Synchronized
+    private fun publish(source: ConnectivityManager.NetworkCallback, network: Network?, name: String?) {
+        if (callback !== source || (network == currentNetwork && name == interfaceName)) return
         currentNetwork = network
-        syncUnderlyingNetworks()
+        interfaceName = name
+        onNetworkChanged(network)
     }
 
-    private fun syncUnderlyingNetworks() {
-        val underlyingNetworks = currentNetwork?.let { arrayOf(it) }
-        runCatching {
-            applyUnderlyingNetworks(underlyingNetworks)
-        }.onFailure {
-            log("underlying network sync failed: ${it.message}")
-        }
+    @Synchronized
+    fun stop() {
+        callback?.let { runCatching { connectivity.unregisterNetworkCallback(it) } }
+        callback = null
+        currentNetwork = null
+        interfaceName = null
     }
+
+    fun requireNetwork(): Network = checkNotNull(currentNetwork) { "No physical network available" }
 }

@@ -6,6 +6,9 @@ import io.github.sj42tech.route42.model.DnsMode
 import io.github.sj42tech.route42.model.ProfilesSnapshot
 import io.github.sj42tech.route42.model.RoutingMode
 import io.github.sj42tech.route42.model.RoutingRuleSource
+import io.github.sj42tech.route42.model.TunStack
+import io.github.sj42tech.route42.model.AppRoutingMode
+import io.github.sj42tech.route42.model.RoutingPreset
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import kotlin.test.assertEquals
@@ -24,6 +27,30 @@ class ProfilesSnapshotSerializerTest {
     @After
     fun resetCodec() {
         ProfilesSnapshotSerializer.codec = EncryptedProfilesCodec
+    }
+
+    @Test
+    fun `upgrading three profiles and selecting a stack preserve shared routing and all apps`() = runTest {
+        ProfilesSnapshotSerializer.codec = plainCodec
+        val shared = TestFixtures.sampleRoutingProfile(
+            preset = RoutingPreset.RU_LOCAL_V1,
+            appRoutingMode = AppRoutingMode.ONLY_SELECTED_APPS,
+            selectedAppPackages = List(27) { "example.app$it" },
+        )
+        val original = ProfilesSnapshot(
+            profiles = List(3) { TestFixtures.sampleProfile().copy(routingProfileId = shared.id) },
+            routingProfiles = listOf(shared),
+        )
+        val output = ByteArrayOutputStream()
+        ProfilesSnapshotSerializer.writeTo(original, output)
+        assertEquals(false, output.toString("UTF-8").contains("tunStack"))
+        assertEquals(3, Regex("createdAtEpochMillis").findAll(output.toString("UTF-8")).count())
+        val upgraded = ProfilesSnapshotSerializer.readFrom(ByteArrayInputStream(output.toByteArray()))
+        assertEquals(TunStack.GVISOR, upgraded.tunStack)
+        output.reset()
+        ProfilesSnapshotSerializer.writeTo(upgraded.copy(tunStack = TunStack.SYSTEM), output)
+        val restored = ProfilesSnapshotSerializer.readFrom(ByteArrayInputStream(output.toByteArray()))
+        assertEquals(original.copy(tunStack = TunStack.SYSTEM), restored)
     }
 
     @Test

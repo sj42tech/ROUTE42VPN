@@ -7,6 +7,7 @@ data class ProfilesSnapshot(
     val profiles: List<ConnectionProfile> = emptyList(),
     val routingProfiles: List<RoutingProfile> = emptyList(),
     val themeMode: ThemeMode = ThemeMode.DARK,
+    val tunStack: TunStack = TunStack.GVISOR,
 )
 
 fun ProfilesSnapshot.migrated(): ProfilesSnapshot {

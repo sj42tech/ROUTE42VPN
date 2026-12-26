@@ -21,6 +21,8 @@ import java.net.NetworkInterface as JavaNetworkInterface
 internal fun configureTunBuilder(
     builder: VpnService.Builder,
     options: TunOptions,
+    probePackage: String,
+    selectedOnly: Boolean,
     log: (String) -> Unit,
 ) {
     if (!options.autoRoute) {
@@ -66,23 +68,20 @@ internal fun configureTunBuilder(
         }
     }
 
-    val includePackages = options.includePackage.toList()
-    var allowedPackageCount = 0
-    includePackages.forEach { packageName ->
-        runCatching { builder.addAllowedApplication(packageName) }
-            .onSuccess {
-                allowedPackageCount += 1
-                log("allowed app: $packageName")
+    if (selectedOnly) {
+        // Never allow our probe to hide a missing user allowlist or turn it into all-apps mode.
+        val selected = options.includePackage.toList().distinct().filterNot { it == probePackage }
+        val count = selected.count { name ->
+            try {
+                builder.addAllowedApplication(name)
+                true
+            } catch (_: android.content.pm.PackageManager.NameNotFoundException) {
+                false
             }
-            .onFailure { log("allow app failed: $packageName (${it.message})") }
-    }
-    if (includePackages.isNotEmpty() && allowedPackageCount == 0) {
-        error("No selected VPN apps could be added to Android VPN")
-    }
-    options.excludePackage.forEach { packageName ->
-        runCatching { builder.addDisallowedApplication(packageName) }
-            .onSuccess { log("disallowed app: $packageName") }
-            .onFailure { log("disallow app failed: $packageName (${it.message})") }
+        }
+        check(count > 0) { "No selected VPN apps are installed" }
+        builder.addAllowedApplication(probePackage)
+        log("Allowed $count selected apps plus the TUN probe")
     }
 
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && options.isHTTPProxyEnabled) {
@@ -100,11 +99,7 @@ internal fun publishDefaultInterfaceSnapshot(
     listener: InterfaceUpdateListener,
     resolverNetwork: Network?,
 ) {
-    val activeNetwork = Route42Application.connectivity.activeNetwork
-    val network = activeNetwork?.takeIf { candidate ->
-        Route42Application.connectivity.getNetworkCapabilities(candidate)
-            ?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) != true
-    } ?: resolverNetwork
+    val network = resolverNetwork
     if (network == null) {
         listener.updateDefaultInterface("", -1, false, false)
         return
@@ -126,6 +121,7 @@ internal fun collectNetworkInterfaces(): NetworkInterfaceIterator {
     for (network in allNetworks) {
         val linkProperties = Route42Application.connectivity.getLinkProperties(network) ?: continue
         val networkCapabilities = Route42Application.connectivity.getNetworkCapabilities(network) ?: continue
+        if (networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) continue
         val interfaceName = linkProperties.interfaceName ?: continue
         val javaInterface = javaInterfaces.firstOrNull { it.name == interfaceName } ?: continue
         val flags = buildInterfaceFlags(javaInterface, networkCapabilities)

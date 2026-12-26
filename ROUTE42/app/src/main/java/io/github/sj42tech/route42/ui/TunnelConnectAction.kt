@@ -14,11 +14,12 @@ import io.github.sj42tech.route42.config.SingBoxConfigGenerator
 import io.github.sj42tech.route42.model.AppRoutingMode
 import io.github.sj42tech.route42.model.ConnectionProfile
 import io.github.sj42tech.route42.model.RoutingProfile
+import io.github.sj42tech.route42.model.TunStack
 import io.github.sj42tech.route42.tunnel.TunnelRuntime
 import io.github.sj42tech.route42.tunnel.TunnelServiceController
 
 @Composable
-internal fun rememberTunnelConnectAction(): (ConnectionProfile, RoutingProfile) -> Unit {
+internal fun rememberTunnelConnectAction(stack: TunStack): (ConnectionProfile, RoutingProfile) -> Unit {
     val context = LocalContext.current
     var pendingProfile by remember { mutableStateOf<Pair<ConnectionProfile, RoutingProfile>?>(null) }
     val vpnPermissionLauncher = rememberLauncherForActivityResult(
@@ -27,14 +28,14 @@ internal fun rememberTunnelConnectAction(): (ConnectionProfile, RoutingProfile) 
         val profile = pendingProfile
         pendingProfile = null
         if (result.resultCode == Activity.RESULT_OK && profile != null) {
-            startTunnel(context, profile.first, profile.second)
+            startTunnel(context, profile.first, profile.second, stack)
         }
     }
 
     return { profile, routingProfile ->
         val prepareIntent = VpnService.prepare(context)
         if (prepareIntent == null) {
-            startTunnel(context, profile, routingProfile)
+            startTunnel(context, profile, routingProfile, stack)
         } else {
             pendingProfile = profile to routingProfile
             vpnPermissionLauncher.launch(prepareIntent)
@@ -46,8 +47,9 @@ private fun startTunnel(
     context: android.content.Context,
     profile: ConnectionProfile,
     routingProfile: RoutingProfile,
+    stack: TunStack,
 ) {
-    val config = runCatching { SingBoxConfigGenerator.generate(profile, routingProfile) }
+    val config = runCatching { SingBoxConfigGenerator.generate(profile, routingProfile, stack) }
         .getOrElse { error ->
             TunnelRuntime.setError(error.message ?: "Unable to generate tunnel config")
             return

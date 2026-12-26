@@ -113,7 +113,7 @@ Mapped outbound:
         "fdfe:dcba:9876::1/126"
       ],
       "auto_route": true,
-      "stack": "system"
+      "stack": "gvisor"
     },
     {
       "type": "socks",
@@ -155,6 +155,7 @@ Mapped outbound:
     }
   ],
   "route": {
+    "auto_detect_interface": true,
     "final": "proxy",
     "rules": [
       {
@@ -201,7 +202,9 @@ Mapped outbound:
 ## Notes
 
 - `spx` is preserved as opaque endpoint metadata in the saved profile.
-- The generator emits a local SOCKS inbound so the app can probe the real exit IP through the tunnel.
+- The default TUN stack is gVisor. Settings can select System for the next connection.
+- The local SOCKS inbound is not used to assess VPN health. HTTPS probes use the active Android VPN network without a proxy.
+- Automatic interface detection enables the libbox socket protection hook. The VPN service protects core outbound sockets, not the whole process.
 - The TUN config excludes the server IP from auto-routing when the endpoint is an IP literal.
 - DNS port `853` loopback noise is suppressed with an explicit reject rule.
 - The config generator is source-of-truth; the raw JSON is not manually edited in the UI.

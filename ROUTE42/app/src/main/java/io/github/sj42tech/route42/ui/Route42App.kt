@@ -1,5 +1,8 @@
 package io.github.sj42tech.route42.ui
 
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
@@ -48,7 +51,7 @@ private object AppRoute {
 
 @Composable
 fun Route42App(viewModel: AppViewModel) {
-    val snapshot = viewModel.snapshot.collectAsStateWithLifecycle().value
+    val snapshot = viewModel.snapshot.collectAsStateWithLifecycle().value ?: return
     val storageRecoveryNotice = viewModel.storageRecoveryNotice.collectAsStateWithLifecycle().value
     val profileHealthChecks = viewModel.profileHealthChecks.collectAsStateWithLifecycle().value
     val navController = rememberNavController()
@@ -59,6 +62,8 @@ fun Route42App(viewModel: AppViewModel) {
             NavHost(
                 navController = navController,
                 startDestination = AppRoute.Profiles,
+                enterTransition = { EnterTransition.None },
+                exitTransition = { ExitTransition.None },
             ) {
                 composable(AppRoute.Profiles) {
                     ProfilesScreen(
@@ -68,6 +73,7 @@ fun Route42App(viewModel: AppViewModel) {
                         onImport = { navController.navigate(AppRoute.Import) },
                         onOpenProfile = { navController.navigate(AppRoute.details(it)) },
                         onThemeModeChange = viewModel::setThemeMode,
+                        onStackChange = viewModel::setTunStack,
                         onDismissStorageRecoveryNotice = viewModel::dismissStorageRecoveryNotice,
                     )
                 }
@@ -99,6 +105,7 @@ fun Route42App(viewModel: AppViewModel) {
                     } else {
                         val routingProfile = migratedSnapshot.routingProfileFor(profile)
                         ProfileDetailScreen(
+                            stack = snapshot.tunStack,
                             profile = profile,
                             routingProfile = routingProfile,
                             routingUsageCount = migratedSnapshot.profilesUsingRoutingProfile(routingProfile.id).size,

@@ -73,7 +73,8 @@ This repository tracks only the Route42 Android app and release metadata.
 - includes a built-in `Rule (RU + Local)` preset with local safety rules and RU direct-routing defaults;
 - generates `sing-box` config from internal models instead of editing raw config by hand;
 - supports `direct`, `proxy`, and `rule` routing modes;
-- runs the VPN tunnel through Android `VpnService`.
+- runs the VPN tunnel through Android `VpnService` with gVisor by default;
+- checks the Android VPN data path, not just the local proxy.
 
 ## Main App Docs
 
@@ -92,6 +93,7 @@ This repository tracks only the Route42 Android app and release metadata.
 - [docs/import-link-routing-guide.md](docs/import-link-routing-guide.md)
 - [docs/link-and-routing-spec.md](docs/link-and-routing-spec.md)
 - [docs/mvp-config.md](docs/mvp-config.md)
+- [0.1.10 candidate and device checks](docs/release-notes-0.1.10.md)
 - [docs/release-notes-0.1.9.md](docs/release-notes-0.1.9.md)
 - [docs/release-notes-0.1.8.md](docs/release-notes-0.1.8.md)
 - [docs/release-notes-0.1.6.md](docs/release-notes-0.1.6.md)

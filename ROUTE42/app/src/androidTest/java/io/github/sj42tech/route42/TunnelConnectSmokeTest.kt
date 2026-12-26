@@ -3,20 +3,25 @@ package io.github.sj42tech.route42
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.hasSetTextAction
-import androidx.compose.ui.test.hasScrollAction
+import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.Until
+import io.github.sj42tech.route42.tunnel.TunnelRuntime
+import io.github.sj42tech.route42.tunnel.TunTcpStatus
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
@@ -25,18 +30,34 @@ class TunnelConnectSmokeTest {
     @get:Rule
     val composeRule = createAndroidComposeRule<MainActivity>()
 
+    @Before
+    fun awaitProfiles() {
+        composeRule.waitUntil(5_000) {
+            runCatching { composeRule.onNodeWithText("Import").assertIsDisplayed() }.isSuccess
+        }
+    }
+
     @Test
     fun importsRealityProfileAndReachesRunningState() {
         val link = requireLiveBaselineLink()
+        val benchmark = readInstrumentationArgument("route42.benchmark_stack")
+        if (benchmark != null) {
+            require(benchmark in listOf("gVisor", "System"))
+            composeRule.onNodeWithText("Settings").performClick()
+            composeRule.onNodeWithText(benchmark).performClick()
+            composeRule.onNodeWithText("Done").performClick()
+        }
         importProfile(link)
         composeRule.onNodeWithText("Connect").performClick()
 
         assertRealTunnelConnected(link)
+        if (benchmark != null) benchmarkVpn(benchmark)
     }
 
     @Test
     fun runsLinkHealthCheckFromProfileScreen() {
         importProfile(requireLiveBaselineLink())
+        composeRule.onNodeWithText("Details").performClick()
         composeRule.onNodeWithText("Run Check").assertIsDisplayed().performClick()
 
         composeRule.waitUntil(timeoutMillis = 20_000) {
@@ -61,6 +82,7 @@ class TunnelConnectSmokeTest {
 
     @Test
     fun sharesRuLocalPresetAcrossTwoProfilesAndConnects() {
+        val shared = requireInstrumentationArgument("route42.shared_live_link")
         importProfile(requireLiveBaselineLink())
         composeRule.onNodeWithText("Choose Routing Profile").assertIsDisplayed().performClick()
         composeRule.onNodeWithText("Create RU + Local Profile").assertIsDisplayed().performClick()
@@ -69,9 +91,9 @@ class TunnelConnectSmokeTest {
         }
 
         composeRule.onNodeWithText("Back").performClick()
-        importProfile(requireLiveSharedLink())
+        importProfile(shared)
         composeRule.onNodeWithText("Choose Routing Profile").assertIsDisplayed().performClick()
-        composeRule.onNode(hasScrollAction()).performScrollToNode(hasText("Rule (RU + Local)"))
+        composeRule.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("Rule (RU + Local)"))
         composeRule.onNodeWithText("Use Rule", substring = true).assertIsDisplayed().performClick()
         composeRule.waitUntil(timeoutMillis = 10_000) {
             runCatching { composeRule.onNodeWithText("Shared with", substring = true).assertIsDisplayed() }.isSuccess
@@ -79,13 +101,29 @@ class TunnelConnectSmokeTest {
         composeRule.onNodeWithText("Preset: RU + Local").assertIsDisplayed()
         composeRule.onNodeWithText("Connect").performClick()
 
-        assertRealTunnelConnected(requireLiveSharedLink())
+        assertRealTunnelConnected(shared)
+    }
+
+    @Test
+    fun changesStackInSettings() {
+        composeRule.onNodeWithText("Settings").performClick()
+        composeRule.onNodeWithText("System").performClick()
+        composeRule.onNodeWithText("Done").performClick()
+        composeRule.waitUntil(5_000) {
+            runCatching { composeRule.onNodeWithText("VPN  /  System").assertIsDisplayed() }.isSuccess
+        }
+        composeRule.onNodeWithText("Settings").performClick()
+        composeRule.onNodeWithText("gVisor").performClick()
+        composeRule.onNodeWithText("Done").performClick()
+        composeRule.waitUntil(5_000) {
+            runCatching { composeRule.onNodeWithText("VPN  /  gVisor").assertIsDisplayed() }.isSuccess
+        }
     }
 
     @Test
     fun opensShareCodeScreenForImportedProfile() {
         importProfile(ExampleRealityLink)
-        composeRule.onNode(hasScrollAction()).performScrollToNode(hasText("Choose Routing Profile"))
+        composeRule.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("Choose Routing Profile"))
         composeRule.onNodeWithText("Choose Routing Profile").assertIsDisplayed().performClick()
         composeRule.onNodeWithText("Create RU + Local Profile").assertIsDisplayed().performClick()
         composeRule.waitUntil(timeoutMillis = 10_000) {
@@ -99,7 +137,7 @@ class TunnelConnectSmokeTest {
             }.isSuccess
         }
         composeRule.onNodeWithText("Scan this code in Route42 on another device to import the same connection.").assertIsDisplayed()
-        composeRule.onNodeWithText("RU + Local").assertIsDisplayed()
+        composeRule.onNodeWithText("RU + Local", substring = true).assertIsDisplayed()
     }
 
     @Test
@@ -109,15 +147,15 @@ class TunnelConnectSmokeTest {
 
         composeRule.onNodeWithText("Import").assertIsDisplayed().performClick()
         composeRule.onNode(hasSetTextAction()).performTextInput(UpdatedExampleRealityLink)
-        composeRule.onNode(hasScrollAction()).performScrollToNode(hasText("Update Connection"))
-        composeRule.onNodeWithText("Update Connection").assertIsDisplayed().performClick()
+        composeRule.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("Update Connection"))
+        composeRule.onNodeWithText("Update Connection").assertIsDisplayed().performSemanticsAction(SemanticsActions.OnClick)
 
         composeRule.waitUntil(timeoutMillis = 10_000) {
-            runCatching { composeRule.onNodeWithText("Profile name: example-updated").assertIsDisplayed() }.isSuccess
+            runCatching { composeRule.onNodeWithText("example-updated").assertIsDisplayed() }.isSuccess
         }
-        composeRule.onNode(hasScrollAction()).performScrollToNode(hasText("Preset: RU + Local"))
+        composeRule.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("Preset: RU + Local"))
         composeRule.onNodeWithText("Preset: RU + Local").assertIsDisplayed()
-        composeRule.onNode(hasScrollAction()).performScrollToNode(hasText("2 selected apps."))
+        composeRule.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("2 selected apps."))
         composeRule.onAllNodesWithText("2 selected apps.").assertCountEquals(1)
 
         composeRule.onNodeWithText("Back").performClick()
@@ -127,8 +165,8 @@ class TunnelConnectSmokeTest {
     private fun importProfile(link: String) {
         composeRule.onNodeWithText("Import").assertIsDisplayed().performClick()
         composeRule.onNode(hasSetTextAction()).performTextInput(link)
-        composeRule.onNode(hasScrollAction()).performScrollToNode(hasText("Save Profile"))
-        composeRule.onNodeWithText("Save Profile").assertIsDisplayed().performClick()
+        composeRule.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("Save Profile"))
+        composeRule.onNodeWithText("Save Profile").assertIsDisplayed().performSemanticsAction(SemanticsActions.OnClick)
         composeRule.waitUntil(timeoutMillis = 10_000) {
             runCatching { composeRule.onNodeWithText("Connect").assertIsDisplayed() }.isSuccess
         }
@@ -139,44 +177,26 @@ class TunnelConnectSmokeTest {
         device.wait(Until.findObject(By.text("OK")), 5_000)?.click()
         device.waitForIdle()
 
-        composeRule.waitUntil(timeoutMillis = 20_000) {
-            device.executeShellCommand("dumpsys connectivity")
-                .contains("VPN CONNECTED extra: VPN:io.github.sj42tech.route42")
-        }
-
-        val connectivityDump = device.executeShellCommand("dumpsys connectivity")
-        assertTrue(
-            connectivityDump,
-            connectivityDump.contains("VPN CONNECTED extra: VPN:io.github.sj42tech.route42"),
-        )
-
-        val expectedExitIp = readInstrumentationArgument("route42.expected_exit_ip")
-            ?.takeUnless(String::isBlank)
-            ?: parseExpectedExitIp(link)
-        val expectedSiteSummary = "Popular Sites: ${RequiredPopularSiteLabels.size}/${RequiredPopularSiteLabels.size} reachable"
-        composeRule.onNode(hasScrollAction()).performScrollToNode(hasText("Tunnel Status"))
+        val expected = readInstrumentationArgument("route42.expected_exit_ip")
+            ?.takeUnless(String::isBlank) ?: parseExpectedExitIp(link)
         composeRule.waitUntil(timeoutMillis = 60_000) {
-            runCatching {
-                if (expectedExitIp != null) {
-                    composeRule.onNodeWithText("Exit IP: $expectedExitIp").assertIsDisplayed()
-                } else {
-                    composeRule.onNodeWithText("Exit IP:", substring = true).assertIsDisplayed()
-                }
-                composeRule.onNodeWithText(expectedSiteSummary).assertIsDisplayed()
-                RequiredPopularSiteLabels.forEach { label ->
-                    composeRule.onNodeWithText("$label: reachable").assertIsDisplayed()
-                }
-            }.isSuccess
+            val state = TunnelRuntime.state.value
+            state.tunTcp == TunTcpStatus.PASSED && !state.resolvingPublicIp
+        }
+        val state = TunnelRuntime.state.value
+        assertTrue("Unexpected exit IP", state.publicIp != null && (expected == null || state.publicIp == expected))
+        assertTrue("Direct path and VPN must differ", state.directPublicIp != null && state.publicIp != state.directPublicIp)
+        assertTrue("A VPN HTTPS probe failed", state.tunnelSiteProbes.filter { it.reachable }.map { it.label } == RequiredPopularSiteLabels)
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            runCatching { composeRule.onNodeWithText("Android VPN TCP  /  Passed").assertIsDisplayed() }.isSuccess
         }
     }
 
-    private fun requireLiveBaselineLink(): String =
-        requireInstrumentationArgument("route42.live_link")
-
-    private fun requireLiveSharedLink(): String =
-        readInstrumentationArgument("route42.shared_live_link")
-            ?.takeUnless(String::isBlank)
-            ?: withProfileName(requireLiveBaselineLink(), "android-shared")
+    private fun requireLiveBaselineLink(): String {
+        val file = InstrumentationRegistry.getInstrumentation().targetContext.cacheDir.resolve("smoke-link")
+        if (file.isFile) return file.readText().trim().also { file.delete() }
+        return requireInstrumentationArgument("route42.live_link")
+    }
 
     private fun requireInstrumentationArgument(name: String): String {
         val value = readInstrumentationArgument(name)
@@ -186,9 +206,6 @@ class TunnelConnectSmokeTest {
 
     private fun readInstrumentationArgument(name: String): String? =
         InstrumentationRegistry.getArguments().getString(name)?.trim()
-
-    private fun withProfileName(link: String, profileName: String): String =
-        "${link.substringBefore('#')}#$profileName"
 
     private fun parseExpectedExitIp(link: String): String? {
         val host = link.substringAfter('@', "").substringBefore(':').substringBefore('?').trim()

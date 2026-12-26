@@ -1,8 +1,16 @@
 package io.github.sj42tech.route42.tunnel
 
+import io.github.sj42tech.route42.model.TunStack
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+
+enum class TunTcpStatus(val label: String) {
+    NOT_CHECKED("Not checked"),
+    PASSED("Passed"),
+    FAILED("Failed"),
+    UNAVAILABLE("Unavailable"),
+}
 
 enum class TunnelStatus {
     STOPPED,
@@ -29,10 +37,16 @@ data class TunnelState(
     val localNetworkIp: String? = null,
     val resolvingPublicIp: Boolean = false,
     val tunnelSiteProbes: List<TunnelSiteProbe> = emptyList(),
+    val tunTcp: TunTcpStatus = TunTcpStatus.NOT_CHECKED,
+    val stack: TunStack? = null,
+    val checkId: Long = 0,
     val logs: List<String> = emptyList(),
 )
 
 object TunnelRuntime {
+    @Volatile
+    internal var underlyingNetwork: android.net.Network? = null
+
     private const val MaxLogLines = 120
     @Volatile
     private var diagnosticsEnabled = false
@@ -49,90 +63,65 @@ object TunnelRuntime {
 
     fun setStarting(profileId: String, profileName: String) {
         mutableState.update {
-            it.copy(
-                status = TunnelStatus.STARTING,
-                profileId = profileId,
-                profileName = profileName,
-                errorMessage = null,
-                publicIp = null,
-                directPublicIp = null,
-                localNetworkIp = null,
-                resolvingPublicIp = false,
-                tunnelSiteProbes = emptyList(),
-            )
+            TunnelState(TunnelStatus.STARTING, profileId, profileName, logs = it.logs, checkId = it.checkId + 1)
         }
-        appendLog("starting tunnel for $profileName")
     }
 
-    fun setRunning(profileId: String, profileName: String) {
+    fun setRunning(profileId: String, profileName: String, stack: TunStack) {
         mutableState.update {
-            it.copy(
+            TunnelState(
                 status = TunnelStatus.RUNNING,
                 profileId = profileId,
                 profileName = profileName,
-                errorMessage = null,
-                publicIp = null,
-                directPublicIp = null,
-                localNetworkIp = null,
+                stack = stack,
+                logs = it.logs,
                 resolvingPublicIp = true,
-                tunnelSiteProbes = emptyList(),
+                checkId = it.checkId + 1,
             )
         }
-        appendLog("tunnel is running")
     }
 
     fun setStopping() {
-        mutableState.update { it.copy(status = TunnelStatus.STOPPING) }
-        appendLog("stopping tunnel")
+        mutableState.update { it.copy(status = TunnelStatus.STOPPING, resolvingPublicIp = false) }
     }
 
     fun setStopped(reason: String? = null) {
-        mutableState.update {
-            it.copy(
-                status = TunnelStatus.STOPPED,
-                profileId = null,
-                profileName = null,
-                errorMessage = null,
-                publicIp = null,
-                directPublicIp = null,
-                localNetworkIp = null,
-                resolvingPublicIp = false,
-                tunnelSiteProbes = emptyList(),
-            )
-        }
-        if (!reason.isNullOrBlank()) {
-            appendLog(reason)
-        }
+        mutableState.update { TunnelState(logs = it.logs, checkId = it.checkId + 1) }
+        if (!reason.isNullOrBlank()) appendLog(reason)
     }
 
     fun setError(message: String) {
         mutableState.update {
-            it.copy(
-                status = TunnelStatus.ERROR,
-                errorMessage = message,
-                publicIp = null,
-                directPublicIp = null,
-                localNetworkIp = null,
-                resolvingPublicIp = false,
-                tunnelSiteProbes = emptyList(),
-            )
+            TunnelState(TunnelStatus.ERROR, profileId = it.profileId, errorMessage = message, logs = it.logs, checkId = it.checkId + 1)
         }
         appendLog(message)
     }
 
-    fun setResolvedAddresses(
-        publicIp: String?,
-        directPublicIp: String?,
-        localNetworkIp: String?,
-        tunnelSiteProbes: List<TunnelSiteProbe>,
-    ) {
-        mutableState.update {
-            it.copy(
-                publicIp = publicIp,
-                directPublicIp = directPublicIp,
-                localNetworkIp = localNetworkIp,
+    internal fun requestCheck(profileId: String) {
+        mutableState.update { state ->
+            if (state.status != TunnelStatus.RUNNING || state.profileId != profileId) state
+            else state.copy(
+                checkId = state.checkId + 1,
+                publicIp = null,
+                directPublicIp = null,
+                localNetworkIp = null,
+                tunnelSiteProbes = emptyList(),
+                tunTcp = TunTcpStatus.NOT_CHECKED,
+                resolvingPublicIp = true,
+            )
+        }
+    }
+
+    internal fun finishCheck(checkId: Long, result: ResolvedTunnelAddresses) {
+        mutableState.update { state ->
+            if (state.status != TunnelStatus.RUNNING || state.checkId != checkId || !state.resolvingPublicIp) state
+            else state.copy(
+                publicIp = result.publicIp,
+                directPublicIp = result.directPublicIp,
+                localNetworkIp = result.localNetworkIp,
+                tunnelSiteProbes = result.tunnelSiteProbes,
+                tunTcp = result.tunTcp,
                 resolvingPublicIp = false,
-                tunnelSiteProbes = tunnelSiteProbes,
             )
         }
     }
