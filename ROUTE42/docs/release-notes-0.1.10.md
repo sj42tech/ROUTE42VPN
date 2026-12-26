@@ -7,7 +7,7 @@ Not a published release. Keep the existing app ID and release certificate. Updat
 - New and existing installations use gVisor by default. Settings > Advanced / VPN stack allows a manual System override for the next connection. The preference is device-wide and is not included in share codes. The Android 17 incident motivates this choice, but its exact cause is still under investigation.
 - Route42 checks HTTPS over the Android VPN network and compares the exit address with a separate physical network request. In selected-app mode only the runtime allowlist adds Route42 for this check. Saved selections, shared routing profiles and export data are unchanged. An empty or entirely missing selection cannot become an all-apps VPN.
 - A successful server preflight or local proxy session alone cannot produce Healthy. The app needs a verified VPN path, different direct and exit addresses and successful site checks. An unavailable check does not prove a server outage. This tests the Route42 UID, not each selected app, every destination or UDP.
-- Physical network changes invalidate old results, refresh the resolver and VPN underlying network, notify libbox and trigger fresh checks. Existing TCP sessions can still require an app-level retry.
+- Physical network changes invalidate old results, refresh the resolver and VPN underlying network, notify libbox and trigger fresh checks. An incomplete check after a handover retries once without combining results across attempts. Existing TCP sessions can still require an app-level retry.
 - Fixed-height status summaries, no screen transitions, and expandable diagnostics keep the profile controls in place.
 
 ## Device acceptance before release

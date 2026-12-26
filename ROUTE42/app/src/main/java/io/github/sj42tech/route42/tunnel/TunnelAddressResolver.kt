@@ -22,6 +22,22 @@ internal data class ResolvedTunnelAddresses(
     val tunTcp: TunTcpStatus = TunTcpStatus.UNAVAILABLE,
 )
 
+// A new physical network may be announced before existing connections have drained.
+internal suspend fun checkVpnPath(
+    afterHandover: Boolean,
+    probe: suspend () -> ResolvedTunnelAddresses,
+): ResolvedTunnelAddresses {
+    delay(if (afterHandover) 1_800 else 600)
+    val first = probe()
+    if (!afterHandover) return first
+    val complete = first.tunTcp == TunTcpStatus.PASSED &&
+        first.publicIp != null && first.directPublicIp != null &&
+        first.tunnelSiteProbes.isNotEmpty() && first.tunnelSiteProbes.all { it.reachable }
+    if (complete) return first
+    delay(1_500)
+    return probe()
+}
+
 internal object TunnelAddressResolver {
     private val ipLookupEndpoints = listOf("https://api.ipify.org", "https://ipv4.icanhazip.com")
     private val sites = mapOf(

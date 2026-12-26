@@ -6,6 +6,27 @@ import kotlin.test.assertTrue
 
 class ProfileHealthCheckTest {
     @Test
+    fun `only incomplete handover checks retry once and never mix results`() = kotlinx.coroutines.test.runTest {
+        val good = ResolvedTunnelAddresses(
+            publicIp = "203.0.113.10",
+            directPublicIp = "198.51.100.10",
+            tunnelSiteProbes = listOf(TunnelSiteProbe("Example", "https://example.test", true)),
+            tunTcp = TunTcpStatus.PASSED,
+        )
+        val missingExit = good.copy(publicIp = null)
+        val missingDirect = good.copy(directPublicIp = null)
+        var calls = 0
+        assertEquals(missingExit, checkVpnPath(false) { calls++; missingExit })
+        assertEquals(1, calls)
+        assertEquals(good, checkVpnPath(true) { calls++; good })
+        assertEquals(2, calls)
+        assertEquals(missingDirect, checkVpnPath(true) { if (++calls == 3) missingExit else missingDirect })
+        assertEquals(4, calls)
+        assertEquals(good, checkVpnPath(true) { if (++calls == 5) missingExit else good })
+        assertEquals(6, calls)
+    }
+
+    @Test
     fun `returns ready when server is reachable but tunnel is not running`() {
         val grade = deriveProfileHealthGrade(
             tcpProbe = ProbeOutcome(reachable = true, latencyMs = 180),

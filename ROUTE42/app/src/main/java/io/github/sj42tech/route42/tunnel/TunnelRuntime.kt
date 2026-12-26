@@ -40,6 +40,7 @@ data class TunnelState(
     val tunTcp: TunTcpStatus = TunTcpStatus.NOT_CHECKED,
     val stack: TunStack? = null,
     val checkId: Long = 0,
+    val afterHandover: Boolean = false,
     val logs: List<String> = emptyList(),
 )
 
@@ -97,11 +98,12 @@ object TunnelRuntime {
         appendLog(message)
     }
 
-    internal fun requestCheck(profileId: String) {
+    internal fun requestCheck(profileId: String, afterHandover: Boolean = false) {
         mutableState.update { state ->
             if (state.status != TunnelStatus.RUNNING || state.profileId != profileId) state
             else state.copy(
                 checkId = state.checkId + 1,
+                afterHandover = afterHandover,
                 publicIp = null,
                 directPublicIp = null,
                 localNetworkIp = null,

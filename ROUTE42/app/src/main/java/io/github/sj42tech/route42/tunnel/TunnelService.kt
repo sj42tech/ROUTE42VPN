@@ -11,7 +11,6 @@ import androidx.core.app.NotificationCompat
 import io.github.sj42tech.route42.Route42Application
 import io.github.sj42tech.route42.model.TunStack
 import io.nekohasekai.libbox.CommandServer
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -274,7 +273,7 @@ class TunnelService : VpnService(), PlatformInterface, CommandServerHandler {
         if (stopping) return
         val networks = network?.let { arrayOf(it) } ?: emptyArray()
         if (tunDescriptor != null) runCatching { setUnderlyingNetworks(networks) }
-        currentProfileId?.let(TunnelRuntime::requestCheck)
+        currentProfileId?.let { TunnelRuntime.requestCheck(it, afterHandover = network != null) }
         serviceScope.launch {
             if (stopping || resolverNetworkController.currentNetwork != network) return@launch
             interfaceListeners.forEach { publishDefaultInterfaceSnapshot(it, network) }
@@ -288,13 +287,16 @@ class TunnelService : VpnService(), PlatformInterface, CommandServerHandler {
             }
         }.distinctUntilChanged().collectLatest { checkId ->
             if (checkId == null) return@collectLatest
-            delay(600)
-            val result = try {
-                TunnelAddressResolver.resolve(resolverNetworkController.currentNetwork, Route42Application.connectivity)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                ResolvedTunnelAddresses()
+            val state = TunnelRuntime.state.value
+            if (state.checkId != checkId) return@collectLatest
+            val result = checkVpnPath(state.afterHandover) {
+                try {
+                    TunnelAddressResolver.resolve(resolverNetworkController.currentNetwork, Route42Application.connectivity)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    ResolvedTunnelAddresses()
+                }
             }
             TunnelRuntime.finishCheck(checkId, result)
         }
